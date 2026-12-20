@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（记住选择画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.0.1
+// @version      2.1.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -76,10 +76,13 @@
     qualityForced: "dy-refactor-quality-forced", // 强制档位 gearType
     qualityRemembered: "dy-refactor-quality-remembered", // 记住的手动选择 gearType
     qualityRememberedAt: "dy-refactor-quality-remembered-at",
-    stats: "dy-refactor-filter-stats"
+    stats: "dy-refactor-filter-stats",
+    ruleSyncHash: "dy-refactor-rules-sync-hash", // 上次同步成功的远程规则哈希
+    ruleSyncTime: "dy-refactor-rules-sync-time", // 上次同步检查时间戳
+    ruleSyncEnable: "dy-refactor-rules-auto-sync" // 规则自动同步开关（默认开）
   }
 
-  var SCRIPT_VERSION = "2.0.1"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.1.0"; // 面板标题版本号：发版时同步更新
   var unlockQuality = false; // v1.0.17：解锁更高画质开关;
 
   var QUALITY_SESSION_KEY = "MANUAL_SWITCH";
@@ -973,6 +976,132 @@
   function saveRules(rules) {
     rulesCache = Array.isArray(rules) ? rules : null;
     sv(KEY.rules, rules);
+  }
+
+  /* --- 规则自动同步：从仓库 main 拉取规则 JSON，按哈希比对后替换本地规则 --- */
+
+  // 远程规则地址：优先 raw.githubusercontent（最新），失败时回退 jsDelivr 镜像
+  var RULES_SYNC_URLS = [
+    "https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/rules/%E6%8A%96%E9%9F%B3%E4%BC%98%E5%8C%96-%E8%A7%86%E9%A2%91%E8%BF%87%E6%BB%A4%E8%A7%84%E5%88%99.json",
+    "https://cdn.jsdelivr.net/gh/fan2656226514fan/douyin-optimized-lite@main/rules/%E6%8A%96%E9%9F%B3%E4%BC%98%E5%8C%96-%E8%A7%86%E9%A2%91%E8%BF%87%E6%BB%A4%E8%A7%84%E5%88%99.json"
+  ];
+  var RULES_SYNC_INTERVAL = 30 * 60 * 1000; // 自动检查间隔 30 分钟（同一浏览器每 30 分钟最多请求一次）
+  var rulesSyncInflight = null;
+
+  /** 字符串哈希（djb2 变体，带长度）用于判断规则是否变化 */
+  function hashString(str) {
+    var t = String(str || "");
+    var h = 5381;
+    for (var i = 0; i < t.length; i++) {
+      h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+    }
+    return (h >>> 0).toString(16) + "-" + t.length;
+  }
+
+  /** 校验远程规则文本；合法返回规则数组（补全缺失 uuid），非法返回 null */
+  function validateRemoteRules(text) {
+    try {
+      var parsed = JSON.parse(String(text));
+      var list = Array.isArray(parsed) ? parsed : [parsed];
+      if (!list.length) return null;
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i];
+        if (!isObj(r) || !isObj(r.data)) return null;
+        var d = r.data;
+        if (d.ruleValue === undefined || d.ruleValue === null) return null;
+        if (!d.ruleName) return null;
+        if (!r.uuid) r.uuid = "rule-remote-" + i;
+        if (!d.isFunctionHandler) {
+          var rv = String(d.ruleValue);
+          if (rv !== "true" && rv !== "false" && !/^[<>=!]/.test(rv)) {
+            try { new RegExp(rv); } catch (e) { return null; }
+          }
+        }
+        if (d.scope === undefined) d.scope = ["all"];
+        out.push(r);
+      }
+      return out;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function fetchRulesText(url) {
+    try {
+      var f = (win && typeof win.fetch === "function") ? win.fetch : (typeof fetch === "function" ? fetch : null);
+      if (!f) return Promise.resolve(null);
+      return f.call(win, url, { cache: "no-store", credentials: "omit" }).then(function (r) {
+        if (!r || r.ok === false) return null;
+        return r.text();
+      }).catch(function () { return null; });
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
+  function fetchRulesFromAny() {
+    var i = 0;
+    function next() {
+      if (i >= RULES_SYNC_URLS.length) return Promise.resolve(null);
+      var url = RULES_SYNC_URLS[i++];
+      return fetchRulesText(url).then(function (t) {
+        return t ? t : next();
+      });
+    }
+    return next();
+  }
+
+  /**
+   * 同步规则：拉取远程规则 → 校验 → 合法且与本地不同则替换。
+   * manual=false：自动模式（受开关控制、失败静默）；
+   * manual=true ：油猴菜单手动触发（总会请求并 toast 结果）。
+   */
+  function syncRulesNow(manual) {
+    if (rulesSyncInflight) return rulesSyncInflight;
+    if (!manual && gv(KEY.ruleSyncEnable, true) !== true) return Promise.resolve(null);
+    rulesSyncInflight = fetchRulesFromAny().then(function (text) {
+      var remote = text ? validateRemoteRules(text) : null;
+      if (!remote) {
+        sv(KEY.ruleSyncTime, Date.now()); // 失败也记时间，避免每页加载都重试
+        if (manual) showToast("规则同步失败：网络不可用或远程规则格式有误");
+        else log("规则自动同步：拉取失败，下次再试");
+        return null;
+      }
+      var remoteHash = hashString(JSON.stringify(remote));
+      var localRules = getRules();
+      var localHash = hashString(JSON.stringify(localRules));
+      sv(KEY.ruleSyncTime, Date.now());
+      if (remoteHash === localHash) {
+        sv(KEY.ruleSyncHash, remoteHash);
+        if (manual) showToast("规则已是最新（" + remote.length + " 条）");
+        return remote;
+      }
+      saveRules(remote);
+      sv(KEY.ruleSyncHash, remoteHash);
+      log("规则已自动同步：本地 " + localRules.length + " 条 → 远程 " + remote.length + " 条");
+      try { showToast("过滤规则已同步更新：" + remote.length + " 条" + (localRules.length ? "" : "（首次初始化）")); } catch (e) {}
+      // 面板若开着，同步刷新面板里的草稿与列表
+      try { if (draftRules !== null) draftRules = remote; if (el("dy-rf-rule-list")) renderRuleList(); } catch (e) {}
+      return remote;
+    }).catch(function (e) {
+      warn("规则同步异常", e);
+      return null;
+    }).then(function (r) {
+      rulesSyncInflight = null;
+      return r;
+    });
+    return rulesSyncInflight;
+  }
+
+  /** 页面加载后按间隔自动检查一次规则更新（延迟执行，不阻塞首屏） */
+  function scheduleRulesSync() {
+    try {
+      if (gv(KEY.ruleSyncEnable, true) !== true) return;
+      var last = Number(gv(KEY.ruleSyncTime, 0)) || 0;
+      if (Date.now() - last < RULES_SYNC_INTERVAL) return;
+      setTimeout(function () { syncRulesNow(false); }, 4000);
+    } catch (e) {}
   }
 
   /* =======================================================================
@@ -2575,6 +2704,34 @@
           if (t !== lastStatsTotal) { lastStatsTotal = t; registerStatsMenu(); }
         }, 3000);
       }
+      // 规则自动同步：顶层窗口注册菜单 + 按间隔自动检查
+      if (isTopWindow) {
+        var menuSyncNowId = null;
+        var menuSyncToggleId = null;
+        var registerSyncMenus = function () {
+          try { if (typeof GM_unregisterMenuCommand === "function" && menuSyncNowId !== null) GM_unregisterMenuCommand(menuSyncNowId); } catch (e) {}
+          try { if (typeof GM_unregisterMenuCommand === "function" && menuSyncToggleId !== null) GM_unregisterMenuCommand(menuSyncToggleId); } catch (e) {}
+          try {
+            menuSyncNowId = GM_registerMenuCommand("抖音优化：立即同步规则（远程最新）", function () {
+              showToast("正在同步规则…");
+              syncRulesNow(true);
+            });
+          } catch (e) { warn("同步菜单注册失败", e); }
+          try {
+            var syncOn = gv(KEY.ruleSyncEnable, true) === true;
+            menuSyncToggleId = GM_registerMenuCommand(syncOn ? "✅ 规则自动同步：已开启（点击关闭）" : "⛔ 规则自动同步：已关闭（点击开启）", function () {
+              var next = gv(KEY.ruleSyncEnable, true) !== true;
+              sv(KEY.ruleSyncEnable, next);
+              log("规则自动同步已" + (next ? "开启" : "关闭"));
+              showToast("规则自动同步已" + (next ? "开启" : "关闭"));
+              registerSyncMenus();
+              if (next) syncRulesNow(true);
+            });
+          } catch (e) { warn("同步开关菜单注册失败", e); }
+        };
+        registerSyncMenus();
+        scheduleRulesSync();
+      }
       log("已加载。画质策略=" + gv(KEY.qualityMode, "remember") + "，过滤规则=" + getRules().length + " 条，过滤器=" + (filterEnabled() ? "开" : "关"));
       // v1.0.19：从 GM 读取解锁更高画质开关（持久化，刷新不重置）
       unlockQuality = gv("dy-refactor-unlock-quality", false) === true;
@@ -2608,6 +2765,10 @@
       replaceCursorInBody: replaceCursorInBody,
       reqCursor: reqCursor,
       applyCursor: applyCursor,
+      hashString: hashString,
+      validateRemoteRules: validateRemoteRules,
+      syncRulesNow: syncRulesNow,
+      RULES_SYNC_URLS: RULES_SYNC_URLS,
       cacheKeyFor: cacheKeyFor,
       cacheTake: cacheTake,
       cachePut: cachePut,

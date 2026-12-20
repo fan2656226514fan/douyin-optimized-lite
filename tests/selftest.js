@@ -378,4 +378,30 @@ async function runV2Tests() {
   });
   ok("规则 uuid 唯一", !ruleDup);
   ok("规则正则可编译", badRe.length === 0, badRe);
+
+  // 规则自动同步
+  ok("hashString 稳定且对变化敏感", API.hashString("abc") === API.hashString("abc") && API.hashString("abc") !== API.hashString("abd"));
+  const goodRemote = JSON.stringify([{ enable: true, uuid: "r1", name: "t", data: { scope: ["all"], ruleName: ["desc"], ruleValue: "测试", isFunctionHandler: false }, dynamicData: [] }]);
+  ok("validateRemoteRules 接受合法规则并补全 uuid/scope", (function () { const r = API.validateRemoteRules(JSON.stringify([{ enable: true, name: "t", data: { ruleName: "desc", ruleValue: "x" } }])); return !!r && r.length === 1 && !!r[0].uuid && Array.isArray(r[0].data.scope); })());
+  ok("validateRemoteRules 拒绝非法 JSON", API.validateRemoteRules("{bad") === null);
+  ok("validateRemoteRules 拒绝空数组", API.validateRemoteRules("[]") === null);
+  ok("validateRemoteRules 拒绝无法编译的正则", API.validateRemoteRules(JSON.stringify([{ data: { ruleName: "desc", ruleValue: "(" } }])) === null);
+  ok("validateRemoteRules 拒绝缺 ruleValue", API.validateRemoteRules(JSON.stringify([{ data: { ruleName: "desc" } }])) === null);
+  store["dy-video-filter-rule"] = [{ enable: true, uuid: "old", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }];
+  const origFetch = win.fetch;
+  let fetchCalls = 0;
+  win.fetch = function () { fetchCalls++; return Promise.resolve({ ok: true, text: function () { return Promise.resolve(goodRemote); } }); };
+  const synced = await API.syncRulesNow(false);
+  ok("syncRulesNow 用远程规则替换本地", !!synced && Array.isArray(store["dy-video-filter-rule"]) && store["dy-video-filter-rule"].length === 1 && store["dy-video-filter-rule"][0].uuid === "r1", store["dy-video-filter-rule"]);
+  ok("syncRulesNow 记录同步哈希与时间", !!store["dy-refactor-rules-sync-hash"] && !!store["dy-refactor-rules-sync-time"]);
+  await API.syncRulesNow(false);
+  ok("syncRulesNow 远程未变时本地保持远程版本", fetchCalls === 2 && store["dy-video-filter-rule"][0].uuid === "r1");
+  store["dy-refactor-rules-auto-sync"] = false;
+  const disabledRes = await API.syncRulesNow(false);
+  ok("自动同步关闭时跳过请求", disabledRes === null && fetchCalls === 2);
+  store["dy-refactor-rules-auto-sync"] = true;
+  win.fetch = function () { fetchCalls++; return Promise.resolve({ ok: false }); };
+  const failRes = await API.syncRulesNow(false);
+  ok("远程拉取失败返回 null 且不破坏本地规则", failRes === null && store["dy-video-filter-rule"][0].uuid === "r1");
+  win.fetch = origFetch;
 }
