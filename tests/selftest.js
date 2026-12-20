@@ -249,41 +249,9 @@ section("异步规则（fetch 路径）");
   if (fail > 0) process.exit(1);
 })();
 
-/* ---------- 8. v1.0.2 画质记忆（sessionStorage 路径） ---------- */
+/* ---------- 8. v2 追加测试 ---------- */
 (async () => {
-  console.log("\n== v1.0.2 画质记忆 ==");
-  const A2 = API;
-  const ss = win.sessionStorage;
-
-  ok("parseQuality gearType 数字", A2.parseQualityFromStorage(JSON.stringify({gearType:1,gearName:"高清 1080P"})) === 1);
-  ok("parseQuality 仅 gearName", A2.parseQualityFromStorage(JSON.stringify({gearName:"超清 4K"})) === -2);
-  ok("parseQuality 裸字符串 720P", A2.parseQualityFromStorage("高清 720P") === 2);
-  ok("parseQuality 裸字符串 4K", A2.parseQualityFromStorage("4K") === -2);
-  ok("parseQuality 非法输入 null", A2.parseQualityFromStorage("乱码") === null);
-  ok("parseQuality null/undefined", A2.parseQualityFromStorage(null) === null && A2.parseQualityFromStorage(undefined) === null);
-
-  // 模拟抖音播放器手动写入 MANUAL_SWITCH → 脚本应记住（hook 已在 init 时安装）
-  ss.setItem("MANUAL_SWITCH", JSON.stringify({done:1,gearClarity:"5",qualityType:1,gearName:"高清 1080P",gearType:1,clarityReal:[]}));
-  await new Promise(r => setTimeout(r, 100));
-  ok("抖音写入 MANUAL_SWITCH 被记住", store["dy-refactor-quality-remembered"] === 1, store["dy-refactor-quality-remembered"]);
-  ok("记忆时间戳已记录", typeof store["dy-refactor-quality-remembered-at"] === "number");
-
-  ss.setItem("MANUAL_SWITCH", JSON.stringify({done:1,gearClarity:"20",qualityType:72,gearName:"超清 4K",gearType:-2,clarityReal:[]}));
-  await new Promise(r => setTimeout(r, 100));
-  ok("再次切换更新记忆为 4K", store["dy-refactor-quality-remembered"] === -2);
-
-  // readQualitySession 展示
-  ok("readQualitySession 显示 gearName", A2.readQualitySession().indexOf("超清 4K") !== -1, A2.readQualitySession());
-
-  // 轮询兜底路径（绕过 setItem，直接改内部 _d）
-  ss._d["MANUAL_SWITCH"] = JSON.stringify({done:1,gearName:"高清 720P",gearType:2});
-  await new Promise(r => setTimeout(r, 1800));
-  ok("轮询兜底捕获绕写", store["dy-refactor-quality-remembered"] === 2, store["dy-refactor-quality-remembered"]);
-
-  console.log("\n========================================");
-  console.log("TOTAL(v1.0.2 追加) PASS: " + (pass) + "  本段 FAIL: " + fail);
-  console.log("========================================");
-  // v2.0 追加测试
+    // v2.0 追加测试
   await runV2Tests();
   console.log("\n========================================");
   console.log("ALL DONE  PASS: " + pass + "   FAIL: " + fail);
@@ -405,25 +373,14 @@ async function runV2Tests() {
   ok("远程拉取失败返回 null 且不破坏本地规则", failRes === null && store["dy-video-filter-rule"][0].uuid === "r1");
   win.fetch = origFetch;
 
-  // 高画质（4K/2K）卡加载自动降级
-  ok("nextFallbackGear: 4K/2K → 1080P", API.nextFallbackGear(-2) === 1 && API.nextFallbackGear(-1) === 1);
-  ok("nextFallbackGear: 1080P 及以下不降级", API.nextFallbackGear(1) === null && API.nextFallbackGear(0) === null && API.nextFallbackGear(null) === null);
-  ok("shouldDegradeQuality: 4K 卡住 8 秒 → 降级", API.shouldDegradeQuality(-2, { playing: true, healthy: false }, 8000) === true);
-  ok("shouldDegradeQuality: 4K 卡住 5 秒未到阈值 → 不降级", API.shouldDegradeQuality(-2, { playing: true, healthy: false }, 5000) === false);
-  ok("shouldDegradeQuality: 视频健康播放 → 不降级", API.shouldDegradeQuality(-2, { playing: true, healthy: true }, 9000) === false);
-  ok("shouldDegradeQuality: 1080P 卡住 → 不降级", API.shouldDegradeQuality(1, { playing: true, healthy: false }, 9000) === false);
-  ok("shouldDegradeQuality: 暂停状态不计卡顿", API.shouldDegradeQuality(-2, { playing: false, healthy: false }, 9000) === false);
-  store["dy-refactor-quality-mode"] = "remember";
-  store["dy-refactor-quality-remembered"] = 1;
-  ok("resolveEffectiveGearType: remember 模式返回记忆档位 1080P", API.resolveEffectiveGearType() === 1);
-  API.resetQualityFallback();
-  delete store["dy-refactor-quality-mode"];
-  delete store["dy-refactor-quality-remembered"];
-  store["dy-refactor-quality-mode"] = "force";
-  store["dy-refactor-quality-forced"] = -2;
-  ok("v2.2.1 旧 force 设置迁移为 auto（不写 MANUAL_SWITCH）", API.getQualityMode() === "auto" && API.resolveEffectiveGearType() === null && API.isAutoQualityMode() === true);
-  delete store["dy-refactor-quality-mode"];
-  delete store["dy-refactor-quality-forced"];
+  // 旧画质模式已移除（v2.2.5）
+  ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");
+  ok("guessGearTypeFromText 仍可用于自动画质菜单识别", API.guessGearTypeFromText("高清 1080P") === 1 && API.guessGearTypeFromText("超清 4K") === -2);
+  ok("isQualityAutoEnabled: 未设置时默认执行", API.isQualityAutoEnabled() === true);
+  store["dy-refactor-quality-auto"] = false;
+  ok("isQualityAutoEnabled: 设为 false 时不执行", API.isQualityAutoEnabled() === false);
+  delete store["dy-refactor-quality-auto"];
+  ok("isQualityAutoEnabled: 删除后恢复默认执行", API.isQualityAutoEnabled() === true);
 
   // 自动最高画质（v2.2.0）
   console.log("\n== v2.2.0 自动最高画质 ==");
@@ -439,14 +396,4 @@ async function runV2Tests() {
   ok("pickFallbackGear: 只有智能 → null", API.pickFallbackGear(["智能"], -2) === null);
   ok("findGearLabel: 按档位找菜单标签", API.findGearLabel(["超清 4K", "高清 1080P", "智能"], 1) === "高清 1080P");
   ok("findGearLabel: 跳过登录专享项", API.findGearLabel(["超清 4K登录即享", "智能"], -2) === null);
-  store["dy-refactor-quality-mode"] = "auto";
-  ok("isAutoQualityMode: auto 模式为 true", API.isAutoQualityMode() === true);
-  ok("auto 模式不写 MANUAL_SWITCH（不做存储路径）", API.resolveEffectiveGearType() === null);
-  ok("isAutoClickNoise: 非自动点击时为 false", API.isAutoClickNoise() === false);
-  store["dy-refactor-quality-mode"] = "remember";
-  ok("isAutoQualityMode: remember 模式为 false", API.isAutoQualityMode() === false);
-  store["dy-refactor-quality-mode"] = "off";
-  ok("getQualityMode: off 模式且不写 MANUAL_SWITCH", API.getQualityMode() === "off" && API.resolveEffectiveGearType() === null);
-  delete store["dy-refactor-quality-mode"];
-  ok("getQualityMode: 未设置时默认 auto（推荐）", API.getQualityMode() === "auto" && API.isAutoQualityMode() === true);
 }
