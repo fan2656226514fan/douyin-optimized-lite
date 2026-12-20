@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         抖音优化 · 精简版（记住选择画质 + 自定义视频过滤器）
+// @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.2.2
+// @version      2.2.3
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -61,6 +61,10 @@
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
  *
+ * v2.2.3：
+ *   - 恢复使用「自动最高画质 + 自定义视频过滤器」作为 @name（新条目 2.2.1 可原地更新到 2.2.3）；
+ *     v2.2.2 的恢复旧名方案作废（会导致旧条目 2.2.0 也被拉到新版、与新条目并存两份）。
+ *
  * v2.2.2：
  *   - 恢复 @name 为原「记住选择画质 + 自定义视频过滤器」：v2.2.1 改了 @name 导致篡改猴把它当成新脚本，
  *     与旧版并列出两份；改回原名后可在原脚本上原地更新。
@@ -94,7 +98,7 @@
     ruleSyncEnable: "dy-refactor-rules-auto-sync" // 规则自动同步开关（默认开）
   }
 
-  var SCRIPT_VERSION = "2.2.2"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.2.3"; // 面板标题版本号：发版时同步更新
   var LEGACY_QUALITY_FORCED_KEY = "dy-refactor-quality-forced"; // v2.2.1 起废弃，仅用于清理旧设置
   var unlockQuality = false; // v1.0.17：解锁更高画质开关;
 
