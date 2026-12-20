@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.1
+// @version      2.3.2
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.2：
+ *   - 全屏 + 清屏时沿播放器祖先链逐层隐藏不含播放器的兄弟分支：修复搜索页视频弹层（modal_id）全屏清屏后
+ *     左上角关闭/返回按钮、搜索条等浮层仍残留的问题。
  *
  * v2.3.1：
  *   - 全屏 + 清屏时一并隐藏与播放器同级的浮层（视频详情页左上角返回按钮 / 首页左上角搜索胶囊等），只留视频和弹幕。
@@ -126,7 +130,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.1"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.2"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1534,6 +1538,10 @@
     // 与 .basePlayerContainer 同父级的其它元素一律隐藏，只留播放器本身（弹幕层在播放器内部，不受影响）。
     css += ":has(> .basePlayerContainer.immersive-player-switch-on.xgplayer-is-fullscreen) > :not(.basePlayerContainer)," +
       ":fullscreen :has(> .basePlayerContainer.immersive-player-switch-on) > :not(.basePlayerContainer){display:none !important;}";
+    // v2.3.2：搜索页视频弹层（modal_id）等布局里，左上角关闭/返回按钮、搜索条等浮层与播放器不在同一个父级，
+    // 而是挂在全屏元素下更深层的兄弟分支里。这里从全屏元素开始，沿播放器祖先链逐层隐藏「不含播放器」的兄弟子树，
+    // 只保留播放器所在分支（弹幕层在播放器内部，不受影响）。仅在原生全屏（:fullscreen）+ 清屏开启时生效。
+    css += ":fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}";
     return css;
   })();
   var styleTweakRetry = 0;

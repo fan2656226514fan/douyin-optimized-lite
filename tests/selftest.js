@@ -436,5 +436,6 @@ async function runV2Tests() {
   ok("清屏样式：视频容器铺满窗口、video contain 适配屏幕", CSS.includes(".xg-video-container{width:100vw !important;height:100vh !important;") && CSS.includes(".xg-video-container video{width:100% !important;height:100% !important;") && CSS.includes("object-fit:contain !important"));
   ok("清屏样式：不隐藏弹幕层 .danmu", !/\.danmu[^-a-zA-Z]/.test(CSS));
   ok("清屏样式：隐藏与播放器同级的浮层（返回按钮/搜索胶囊），播放器本身除外", CSS.includes(":has(> .basePlayerContainer.immersive-player-switch-on.xgplayer-is-fullscreen) > :not(.basePlayerContainer)") && CSS.includes(":fullscreen :has(> .basePlayerContainer.immersive-player-switch-on) > :not(.basePlayerContainer){display:none !important;}"));
+  ok("清屏样式：沿祖先链隐藏不含播放器的兄弟分支（搜索弹层关闭按钮等）", CSS.includes(":fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}"));
 
 }
