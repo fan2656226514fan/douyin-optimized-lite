@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.2.7
+// @version      2.2.8
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -60,11 +60,14 @@
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
  *
+ * v2.2.8：
+ *   - 移除 v2.2.7 的 DOM 兜底自动跳过（派发合成滚轮事件）：该逻辑在真实页面会误触发并导致
+ *     「点了下一个视频自动返回上一个」；直播卡片与 AI 声明视频改回完全依赖接口层过滤。
+ *
  * v2.2.7：
  *   - AIGC 判定增强：新增 video_control.download_info.fail_info（reason=aigc_forbidden / msg 含「AI生成」）
  *     与 risk_infos.content 的「内容由 AI 生成」作者声明识别；关键词规则补充 riskInfoContent 字段与带空格写法。
- *   - 直播判定增强：cell_room 支持字符串形式、aweme_type 兼容字符串 101，模块/搜索接口同样合并 cell_room；
- *     另加 DOM 兜底：残留直播卡片自动跳过，带「内容由 AI 生成」声明的当前视频自动滚到下一条。
+ *   - 直播判定增强：cell_room 支持字符串形式、aweme_type 兼容字符串 101，模块/搜索接口同样合并 cell_room。
  *
  * v2.2.6：
  *   - 画质页新增「自动最高画质」开关：可切换为「不执行」（关闭后脚本不自动切换画质，
@@ -110,7 +113,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.2.7"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.2.8"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -2721,81 +2724,6 @@
     reader.readAsText(file, "utf-8");
   }
 
-  /* ---------------- DOM 兜底守卫（v2.2.7） ----------------
-   * 接口层已过滤绝大多数直播卡片 / AI 声明视频；若个别响应走了未知接口或页面已在脚本加载前缓存了内容，
-   * 这里在 DOM 层做最后一道兜底：当前屏出现残留直播卡片、或当前视频带「内容由 AI 生成」声明时，
-   * 派发一次滚轮事件自动切到下一条。仅在对应规则开启且视频过滤器启用时生效。 */
-  var domGuardTimer = null;
-  var domGuardLastSkip = 0;
-
-  function domGuardRuleFlags(rules) {
-    var liveOn = false, aigcOn = false;
-    for (var i = 0; i < rules.length; i++) {
-      var r = rules[i];
-      if (!r || r.enable === false || !isObj(r.data)) continue;
-      if (r.data.ruleName === "isLive") liveOn = true;
-      if (r.data.ruleName === "isAigc") aigcOn = true;
-    }
-    return { live: liveOn, aigc: aigcOn };
-  }
-
-  function domSkipCurrentVideo(node) {
-    try {
-      var W = win.WheelEvent || (typeof WheelEvent !== "undefined" ? WheelEvent : null);
-      if (!W) return false;
-      var target = node || doc.body || doc.documentElement;
-      target.dispatchEvent(new W("wheel", { deltaY: 1200, deltaX: 0, bubbles: true, cancelable: true, view: win }));
-      return true;
-    } catch (e) { return false; }
-  }
-
-  function domIsInViewport(node, winH) {
-    try {
-      var r = node.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && r.bottom > winH * 0.25 && r.top < winH * 0.75;
-    } catch (e) { return false; }
-  }
-
-  function domGuardTick() {
-    try {
-      if (!filterEnabled()) return;
-      if (typeof doc.querySelectorAll !== "function") return;
-      var rules = getRules();
-      if (!rules.length) return;
-      var flags = domGuardRuleFlags(rules);
-      if (!flags.live && !flags.aigc) return;
-      var winH = win.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 800;
-      // 1) 当前屏残留的直播卡片：直接滚到下一条
-      if (flags.live) {
-        var liveCards = doc.querySelectorAll('[data-e2e="feed-live"]');
-        for (var k = 0; k < liveCards.length; k++) {
-          if (!domIsInViewport(liveCards[k], winH)) continue;
-          if (Date.now() - domGuardLastSkip <= 2500) return;
-          domGuardLastSkip = Date.now();
-          domSkipCurrentVideo(liveCards[k]);
-          log("DOM 兜底：跳过残留直播卡片");
-          return;
-        }
-      }
-      // 2) 带「作者声明：内容由 AI 生成」的当前视频：滚到下一条
-      if (flags.aigc) {
-        var act = doc.querySelector('[data-e2e="feed-active-video"]');
-        var txt = act ? (act.innerText || act.textContent || "") : "";
-        if (/作者声明[：:]\s*内容由\s*AI\s*生成|内容由\s*AI\s*生成/.test(txt)) {
-          if (Date.now() - domGuardLastSkip <= 2500) return;
-          domGuardLastSkip = Date.now();
-          domSkipCurrentVideo(act);
-          log("DOM 兜底：跳过「内容由 AI 生成」声明视频");
-        }
-      }
-    } catch (e) {}
-  }
-
-  function installDomGuard() {
-    if (domGuardTimer !== null) return;
-    try { domGuardTimer = setInterval(domGuardTick, 800); } catch (e) {}
-  }
-
   /* =======================================================================
    * 6. 启动
    * ===================================================================== */
@@ -2813,7 +2741,6 @@
       initQuality();
       installFetchHook();
       installXHRHook();
-      installDomGuard();
       GM_registerMenuCommand("抖音优化：设置（画质 / 过滤规则）", function () { openPanel(); });
       // 动态菜单名：TamperMonkey 4.x 支持 registerMenu(动态注册)，每次切换后重注册刷新文本
       var menuToggleId = null;
@@ -2936,8 +2863,6 @@
       findGearLabel: findGearLabel,
       resetAutoQualityState: resetAutoQualityState,
       isQualityAutoEnabled: isQualityAutoEnabled,
-      domGuardRuleFlags: domGuardRuleFlags,
-      domGuardTick: domGuardTick,
       isAigcDeclarationText: isAigcDeclarationText,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,

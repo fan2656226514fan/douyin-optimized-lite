@@ -418,35 +418,6 @@ async function runV2Tests() {
   const moduleFeed = JSON.stringify({ cards: [{ aweme: { aweme_id: "M1", desc: "普通" }, cell_room: { rawdata: JSON.stringify({ title: "直播" }) } }] });
   const modRes = API.processResponseSync({ scope: "xhr-module", type: 3 }, moduleFeed, [liveRule]);
   ok("module/feed（type 3）item.cell_room 合并后也能识别直播", modRes.removed === 1);
-  ok("domGuardRuleFlags 读取规则开关", JSON.stringify(API.domGuardRuleFlags([liveRule, { enable: true, uuid: "a", data: { ruleName: "isAigc" } }, { enable: false, uuid: "b", data: { ruleName: "isLive" } }])) === JSON.stringify({ live: true, aigc: true }));
   ok("isAigcDeclarationText 判定", API.isAigcDeclarationText("作者声明：内容由 AI 生成") === true && API.isAigcDeclarationText("作品含AI生成内容暂不可下载") === true && API.isAigcDeclarationText("作者声明：个人观点，仅供参考") === false);
-  {
-    const origQS = doc.querySelector, origQSA = doc.querySelectorAll;
-    const origWheel = win.WheelEvent; const origH = win.innerHeight;
-    let skipped = 0, liveSkipped = 0;
-    const fakeAct = { innerText: "作者声明：内容由 AI 生成", dispatchEvent(ev) { if (ev && ev.type === "wheel") skipped++; return true; } };
-    const fakeLive = { innerText: "直播中", dispatchEvent(ev) { if (ev && ev.type === "wheel") liveSkipped++; return true; }, getBoundingClientRect() { return { width: 400, height: 600, top: 100, bottom: 700 }; } };
-    win.WheelEvent = function (type) { this.type = type; };
-    win.innerHeight = 800;
-    doc.querySelector = function (sel) { return sel === "[data-e2e=\"feed-active-video\"]" ? fakeAct : null; };
-    doc.querySelectorAll = function (sel) { return sel === "[data-e2e=\"feed-live\"]" ? [] : []; };
-    API.saveRules([{ enable: true, uuid: "aigc", data: { scope: ["all"], ruleName: "isAigc", ruleValue: "true", isFunctionHandler: false } }]);
-    API.domGuardTick();
-    ok("domGuardTick: 当前视频带 AI 声明时触发滚轮跳过", skipped === 1, skipped);
-    skipped = 0;
-    API.domGuardTick();
-    ok("domGuardTick: 2.5 秒冷却内不重复触发", skipped === 0, skipped);
-    API.saveRules([{ enable: true, uuid: "live", data: { scope: ["all"], ruleName: "isLive", ruleValue: "true", isFunctionHandler: false } }]);
-    doc.querySelectorAll = function (sel) { return sel === "[data-e2e=\"feed-live\"]" ? [fakeLive] : []; };
-    const realNow = Date.now; Date.now = function () { return realNow() + 10000; };
-    API.domGuardTick();
-    Date.now = realNow;
-    ok("domGuardTick: 当前屏残留直播卡片时触发滚轮跳过", liveSkipped === 1, liveSkipped);
-    API.saveRules([{ enable: false, uuid: "live", data: { scope: ["all"], ruleName: "isLive", ruleValue: "true", isFunctionHandler: false } }]);
-    liveSkipped = 0; Date.now = function () { return realNow() + 20000; };
-    API.domGuardTick();
-    Date.now = realNow;
-    ok("domGuardTick: 规则关闭时不触发", liveSkipped === 0, liveSkipped);
-    doc.querySelector = origQS; doc.querySelectorAll = origQSA; win.WheelEvent = origWheel; win.innerHeight = origH;
-  }
+
 }
