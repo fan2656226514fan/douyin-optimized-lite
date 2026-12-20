@@ -363,4 +363,19 @@ async function runV2Tests() {
   const kr1 = API.cacheKeyFor({ scope: "xhr-tab" }, 0, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=1&a_bogus=AAA&msToken=x" });
   const kr2 = API.cacheKeyFor({ scope: "xhr-tab" }, 0, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=2&a_bogus=BBB&msToken=y" });
   ok("tab/feed 不同 refresh_index 缓存键不同", kr1 !== kr2);
+
+  // 规则文件校验：JSON 可解析、uuid 唯一、正则全部可编译
+  const rulesPath = path.join(__dirname, "..", "rules", "抖音优化-视频过滤规则.json");
+  let rulesFile = null;
+  try { rulesFile = JSON.parse(fs.readFileSync(rulesPath, "utf8")); } catch (e) {}
+  ok("规则文件可解析", Array.isArray(rulesFile) && rulesFile.length > 0);
+  const ruleUuids = new Set(); let ruleDup = false; const badRe = [];
+  (rulesFile || []).forEach(function (r) {
+    if (ruleUuids.has(r.uuid)) ruleDup = true; ruleUuids.add(r.uuid);
+    const d = r.data || {}; const rv = String(d.ruleValue);
+    if (d.isFunctionHandler || rv === "true" || rv === "false" || /^[<>=!]/.test(rv)) return;
+    try { new RegExp(rv); } catch (e) { badRe.push(r.uuid); }
+  });
+  ok("规则 uuid 唯一", !ruleDup);
+  ok("规则正则可编译", badRe.length === 0, badRe);
 }
