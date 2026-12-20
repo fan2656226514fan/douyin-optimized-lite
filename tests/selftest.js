@@ -283,5 +283,84 @@ section("异步规则（fetch 路径）");
   console.log("\n========================================");
   console.log("TOTAL(v1.0.2 追加) PASS: " + (pass) + "  本段 FAIL: " + fail);
   console.log("========================================");
-  if (fail > 0) process.exit(1);
+  // v2.0 追加测试
+  await runV2Tests();
+  console.log("\n========================================");
+  console.log("ALL DONE  PASS: " + pass + "   FAIL: " + fail);
+  console.log("========================================");
+  process.exit(fail > 0 ? 1 : 0);
 })();
+
+async function runV2Tests() {
+  console.log("\n== v2.0 过滤增强 ==");
+
+  // 自定义函数三种写法（含函数表达式 + transformAwemeInfo() 调用）
+  const fnRuleExpr = { enable: true, uuid: "rfn1", name: "函数表达式", data: { scope: ["all"], ruleName: "custom", isFunctionHandler: true, ruleValue: 'function(data){ var a = data.transformAwemeInfo(); return a.nickname === "影视君"; }' }, dynamicData: [] };
+  const fnRuleCall = { enable: true, uuid: "rfn2", name: "函数体", data: { scope: ["all"], ruleName: "custom", isFunctionHandler: true, ruleValue: 'var a = data.transformAwemeInfo(); return a.desc.indexOf("电影") !== -1;' }, dynamicData: [] };
+  const infoBad = API.parseAwemeInfo({ aweme_id: "b", desc: "电影解说", author: { nickname: "影视君" }, video: {}, statistics: {} });
+  const infoGood = API.parseAwemeInfo({ aweme_id: "g", desc: "美食教程", author: { nickname: "厨师" }, video: {}, statistics: {} });
+  ok("函数表达式 + transformAwemeInfo() 调用", API.checkRulesSync([fnRuleExpr], infoBad, "xhr-tab").uuid === "rfn1");
+  ok("函数表达式不命中", API.checkRulesSync([fnRuleExpr], infoGood, "xhr-tab") === null);
+  ok("ruleName=custom 函数体规则生效", API.checkRulesSync([fnRuleCall], infoBad, "xhr-tab").uuid === "rfn2");
+  ok("函数规则在异步路径也生效", (await API.checkRulesAsync([fnRuleExpr], infoBad, "xhr-tab")).uuid === "rfn1");
+  const rfn = API.processResponseSync({ scope: "xhr-tab", type: 1 }, JSON.stringify({ aweme_list: [{ aweme_id: "b", desc: "电影解说", author: { nickname: "影视君" } }, { aweme_id: "g", desc: "美食", author: { nickname: "厨师" } }] }), [fnRuleExpr]);
+  ok("函数规则驱动响应过滤", rfn.removed === 1 && JSON.parse(rfn.text).aweme_list[0].aweme_id === "g", rfn);
+
+  // 字段判定增强
+  ok("isProduct: anchor_info.type=2", API.parseAwemeInfo({ anchor_info: { type: 2 } }).isProduct === true);
+  ok("isProduct: anchor_info.extra 含 product_id", API.parseAwemeInfo({ anchor_info: { type: 1, extra: JSON.stringify({ product_id: "123" }) } }).isProduct === true);
+  ok("isProduct: commerce_info", API.parseAwemeInfo({ commerce_info: { a: 1 } }).isProduct === true);
+  ok("isProduct: commerce_info 全空壳不算(真实接口形态)", API.parseAwemeInfo({ commerce_info: { ad_auth_status: null, with_comment_filter_words: null, avoid_global_pendant: null, ad_auth_target_type: null } }).isProduct === false);
+  ok("isProduct: anchor 游戏锚点 type=13017 不误杀", API.parseAwemeInfo({ anchor_info: { type: 13017, title: "和平精英", title_tag: "游戏" } }).isProduct === false);
+  ok("isProduct: promotions 数组", API.parseAwemeInfo({ promotions: [{ x: 1 }] }).isProduct === true);
+  ok("普通视频不是 isProduct", API.parseAwemeInfo({ desc: "美食", anchor_info: { type: 1, extra: "{}" } }).isProduct === false);
+  ok("isAds: ad_info.ad_id", API.parseAwemeInfo({ ad_info: { ad_id: 1 } }).isAds === true);
+  ok("isAds: brand_ad 对象", API.parseAwemeInfo({ web_raw_data: JSON.stringify({ brand_ad: { is_ad: true } }) }).isAds === true);
+  ok("isAigc: aigc_type>0", API.parseAwemeInfo({ aigc_type: 1 }).isAigc === true);
+  ok("isAigc: is_aigc", API.parseAwemeInfo({ is_aigc: true }).isAigc === true);
+  ok("isAigc 普通视频为 false", API.parseAwemeInfo({ desc: "x" }).isAigc === false);
+  ok("isLive: aweme_type=101", API.parseAwemeInfo({ aweme_type: 101 }).isLive === true);
+
+  // 接口分类扩展
+  const ch = API.classify("https://www.douyin.com/aweme/v1/web/channel/feed/?a=1");
+  ok("channel/feed 分类", !!ch && ch.scope === "xhr-channel" && ch.type === 1, ch);
+  const st = API.classify("https://www.douyin.com/aweme/v1/web/general/search/stream/?a=1");
+  ok("search/stream 分类", !!st && st.scope === "xhr-search" && st.type === 4, st);
+
+  // 游标与补页请求构造
+  ok("replaceCursorInBody 表单", API.replaceCursorInBody("max_cursor=0&count=10", 99) === "max_cursor=99&count=10");
+  ok("replaceCursorInBody JSON", API.replaceCursorInBody('{"cursor":10,"count":20}', 30) === '{"cursor":30,"count":20}');
+  ok("replaceCursorInBody 无游标", API.replaceCursorInBody("count=10", 30) === null);
+  ok("reqCursor 从 URL", API.reqCursor("https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=123&a=1", null) === "123");
+  ok("reqCursor 从 body", API.reqCursor("https://www.douyin.com/aweme/v1/web/tab/feed/", "max_cursor=88&count=10") === "88");
+  const nextReq = API.buildNextRequest({ url: "https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=0&a=1", method: "GET", headers: {} }, { has_more: 1, max_cursor: 50 });
+  ok("buildNextRequest GET 游标", !!nextReq && nextReq.cursor === "50" && nextReq.url.indexOf("max_cursor=50") !== -1, nextReq);
+  ok("buildNextRequest has_more=0 返回 null", API.buildNextRequest({ url: "https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=0", method: "GET", headers: {} }, { has_more: 0, max_cursor: 50 }) === null);
+  const nextPost = API.buildNextRequest({ url: "https://www.douyin.com/aweme/v1/web/tab/feed/?a=1", method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "max_cursor=0&count=10" }, { has_more: 1, max_cursor: 50 });
+  ok("buildNextRequest POST 替换 body 游标", !!nextPost && nextPost.body === "max_cursor=50&count=10", nextPost);
+  const acc = { has_more: 1, max_cursor: 10 };
+  API.applyCursor(acc, { has_more: 0, max_cursor: 99 });
+  ok("applyCursor 更新游标", acc.has_more === 0 && acc.max_cursor === 99);
+
+  // 缓存键：对签名参数不敏感，对游标敏感
+  const k1 = API.cacheKeyFor({ scope: "xhr-tab" }, 50, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=50&a_bogus=AAA&msToken=x" });
+  const k2 = API.cacheKeyFor({ scope: "xhr-tab" }, 50, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=50&a_bogus=BBB&msToken=y" });
+  ok("缓存键忽略 a_bogus/msToken", k1 === k2, { k1, k2 });
+  const k3 = API.cacheKeyFor({ scope: "xhr-tab" }, 50, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=999&a=1" });
+  const k4 = API.cacheKeyFor({ scope: "xhr-tab" }, 50, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?max_cursor=50&a=1" });
+  ok("缓存键忽略 URL 里的游标值", k3 === k4, { k3, k4 });
+  API.cachePut(k2, { text: "{}", removed: 1, total: 1, hits: [] });
+  ok("cacheTake 命中并消费", API.cacheTake(k1) !== null && API.cacheTake(k1) === null);
+
+  // async 函数表达式规则
+  const asyncExpr = { enable: true, uuid: "ras", data: { scope: ["all"], ruleName: "custom", isFunctionHandler: true, ruleValue: 'async function(data){ return await Promise.resolve(data.transformAwemeInfo.nickname === "影视君"); }' }, dynamicData: [] };
+  const hitAs = await API.checkRulesAsync([asyncExpr], infoBad, "xhr-tab");
+  ok("async 函数表达式规则生效", !!hitAs && hitAs.uuid === "ras", hitAs);
+  ok("async 函数表达式同步路径返回 null", API.checkRulesSync([asyncExpr], infoBad, "xhr-tab") === null);
+
+  // 推荐页 tab/feed：响应无游标字段（用 refresh_index 翻页），buildNextRequest 返回 null，不发出无效补页请求
+  ok("tab/feed 无游标响应不构造下一页请求", API.buildNextRequest({ url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=4&a_bogus=x&msToken=y", method: "GET", headers: {} }, { aweme_list: [{}], has_more: 1, status_code: 0 }) === null);
+  const kr1 = API.cacheKeyFor({ scope: "xhr-tab" }, 0, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=1&a_bogus=AAA&msToken=x" });
+  const kr2 = API.cacheKeyFor({ scope: "xhr-tab" }, 0, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=2&a_bogus=BBB&msToken=y" });
+  ok("tab/feed 不同 refresh_index 缓存键不同", kr1 !== kr2);
+}

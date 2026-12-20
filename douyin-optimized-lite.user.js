@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（记住选择画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      1.0.0
+// @version      2.0.0
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
 // @description  从「抖音优化」重构：仅保留【记住选择画质】与【自定义视频过滤器】，其余功能全部剔除。零外部依赖，规则格式与原版兼容。
 // @license      GPL-3.0-only
@@ -77,7 +77,7 @@
     stats: "dy-refactor-filter-stats"
   }
 
-  var SCRIPT_VERSION = "1.0.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.0.0"; // 面板标题版本号：发版时同步更新
   var unlockQuality = false; // v1.0.17：解锁更高画质开关;
 
   var QUALITY_SESSION_KEY = "MANUAL_SWITCH";
@@ -494,8 +494,70 @@
 
   /**
    * 解析接口返回的单个 aweme -> 规则可匹配的字典。
-   * 字段映射严格按官方 parseAwemeInfoDictData(network) 实现。
+   * 字段映射按官方 parseAwemeInfoDictData(network) 实现，并补充抖音新版接口的字段判定
+   * （广告 / 带货 / 直播 / AIGC），使 isAds/isProduct/isLive/isAigc 规则真正命中。
    */
+  function detectAds(aweme) {
+    if (aweme.is_ads === true || aweme.is_ads === 1 || aweme.is_ad === true) return true;
+    if (aweme.raw_ad_data !== undefined && aweme.raw_ad_data !== null) {
+      if (typeof aweme.raw_ad_data !== "string" || aweme.raw_ad_data.trim() !== "") return true;
+      if (typeof aweme.raw_ad_data === "object" && Object.keys(aweme.raw_ad_data).length > 0) return true;
+    }
+    if (isObj(aweme.ad_info) && (aweme.ad_info.ad_id || aweme.ad_info.creative_id || aweme.ad_info.type)) return true;
+    if (typeof aweme.web_raw_data === "string" && aweme.web_raw_data) {
+      var webRaw = toJSON(aweme.web_raw_data);
+      var brandAd = webRaw && webRaw.brand_ad;
+      if (typeof brandAd === "string") brandAd = toJSON(brandAd);
+      if (brandAd && brandAd.is_ad) return true;
+    }
+    return false;
+  }
+
+  function detectAigc(aweme) {
+    if (aweme.is_aigc_media === true || aweme.is_aigc_media === 1) return true;
+    if (aweme.is_aigc === true || aweme.is_aigc === 1) return true;
+    if (aweme.aigc_info && typeof aweme.aigc_info === "object" && Object.keys(aweme.aigc_info).length > 0) return true;
+    if (aweme.aigc_type && Number(aweme.aigc_type) > 0) return true;
+    var v = aweme.video;
+    if (isObj(v) && (v.is_aigc === true || Number(v.aigc_type) > 0)) return true;
+    return false;
+  }
+
+  /** 对象/数组里是否存在非空值（抖音很多字段恒为空壳对象，如 commerce_info 全为 null） */
+  function hasMeaningfulValue(v) {
+    if (v === null || v === undefined || v === false || v === "") return false;
+    if (Array.isArray(v)) {
+      for (var i = 0; i < v.length; i++) { if (hasMeaningfulValue(v[i])) return true; }
+      return false;
+    }
+    if (isObj(v)) {
+      for (var k in v) {
+        if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+        if (hasMeaningfulValue(v[k])) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function detectProduct(aweme, product) {
+    if (isObj(product) && (product.product_id || product.id || product.title)) return true;
+    if (hasMeaningfulValue(aweme.commerce_info)) return true;
+    if (hasMeaningfulValue(aweme.promotions)) return true;
+    if (hasMeaningfulValue(aweme.cart_info)) return true;
+    var anchor = aweme.anchor_info;
+    if (isObj(anchor)) {
+      if (anchor.product_id || anchor.promotion_id) return true;
+      var extra = anchor.extra;
+      if (typeof extra === "string") { try { extra = JSON.parse(extra); } catch (e) {} }
+      var ex = typeof extra === "string" ? extra : JSON.stringify(extra || "");
+      if (/"(product_id|product_info|promotion_id|shop_id|mall_id|commerce_info|ec_product|shopping_)"/.test(ex)) return true;
+      // 抖音 anchor_info.type=2 为商品/购物车锚点；type=13017 是游戏锚点，不命中
+      if (Number(anchor.type) === 2) return true;
+    }
+    return false;
+  }
+
   function parseAwemeInfo(aweme) {
     var d = templateInfo();
     if (!isObj(aweme)) return d;
@@ -510,7 +572,7 @@
     d.nickname = str(author.nickname);
     d.uid = str(author.uid);
     d.desc = str(aweme.desc);
-    d.originDesc = d.desc.replace(/ #(.+) /g, "").replace(/#(.+)/g, "");
+    d.originDesc = d.desc.replace(/#[^\s#]+/g, " ").replace(/\s+/g, " ").trim();
     d.width = typeof video.width === "number" ? video.width : 0;
     d.height = typeof video.height === "number" ? video.height : 0;
     d.musicAlbum = music.album;
@@ -527,8 +589,7 @@
     d.authorEnterpriseVerifyReason = author.enterprise_verify_reason || "";
     d.authorAccountCertInfo = author.account_cert_info || "";
     d.isPicture = aweme.aweme_type === 68;
-    // AIGC 判定（接口结构化字段）：is_aigc_media 或非空 aigc_info（正常视频两者为 false/{}）
-    d.isAigc = Boolean(aweme.is_aigc_media) || Boolean(aweme.aigc_info && typeof aweme.aigc_info === "object" && Object.keys(aweme.aigc_info).length > 0);
+    d.isAigc = detectAigc(aweme);
     d.isFollow = Boolean(author.follow_status);
 
     if (typeof aweme.create_time === "number") {
@@ -536,31 +597,25 @@
       if (d.createTime > 0 && d.createTime < 1000000000000) d.createTime *= 1000;
     }
 
-    // 广告判定（官方三条件）
-    var isAds = Boolean(aweme.is_ads);
-    if (!isAds && typeof aweme.raw_ad_data === "string" && aweme.raw_ad_data.trim() !== "") isAds = true;
-    if (!isAds && typeof aweme.web_raw_data === "string") {
-      var webRaw = toJSON(aweme.web_raw_data);
-      if (typeof webRaw.brand_ad === "string") {
-        var brandAd = toJSON(webRaw.brand_ad);
-        if (brandAd && brandAd.is_ad) isAds = true;
-      }
-    }
-    d.isAds = isAds;
+    d.isAds = detectAds(aweme);
 
-    // 直播间 cell_room
+    // 直播间卡片：cell_room 结构，或 aweme_type=101 的直播条目
+    var liveRaw = null;
     if (isObj(aweme.cell_room)) {
       d.isLive = true;
-      var raw = typeof aweme.cell_room.rawdata === "string" ? toJSON(aweme.cell_room.rawdata) : aweme.cell_room.rawdata;
-      if (isObj(raw)) {
-        var owner = raw.owner || {};
-        d.liveStreamRoomId = typeof owner.web_rid === "string" ? owner.web_rid : undefined;
-        d.liveStreamRoomTitle = typeof raw.title === "string" ? raw.title : undefined;
-        d.liveStreamNickName = typeof owner.nickname === "string" ? owner.nickname : undefined;
-        d.liveStreamRoomUserCount = typeof raw.user_count === "number" ? raw.user_count : undefined;
-        var splice = raw.dynamic_label && raw.dynamic_label.splice_label;
-        d.liveStreamRoomDynamicSpliceLabel = splice && typeof splice.text === "string" ? splice.text : undefined;
-      }
+      liveRaw = typeof aweme.cell_room.rawdata === "string" ? toJSON(aweme.cell_room.rawdata) : aweme.cell_room.rawdata;
+    } else if (aweme.aweme_type === 101 || aweme.live_reason || isObj(aweme.live_info)) {
+      d.isLive = true;
+      liveRaw = aweme.rawdata ? (typeof aweme.rawdata === "string" ? toJSON(aweme.rawdata) : aweme.rawdata) : null;
+    }
+    if (d.isLive && isObj(liveRaw)) {
+      var owner = liveRaw.owner || {};
+      d.liveStreamRoomId = typeof owner.web_rid === "string" ? owner.web_rid : (liveRaw.room_id !== undefined ? String(liveRaw.room_id) : undefined);
+      d.liveStreamRoomTitle = typeof liveRaw.title === "string" ? liveRaw.title : undefined;
+      d.liveStreamNickName = typeof owner.nickname === "string" ? owner.nickname : undefined;
+      d.liveStreamRoomUserCount = typeof liveRaw.user_count === "number" ? liveRaw.user_count : undefined;
+      var splice = liveRaw.dynamic_label && liveRaw.dynamic_label.splice_label;
+      d.liveStreamRoomDynamicSpliceLabel = splice && typeof splice.text === "string" ? splice.text : undefined;
     }
 
     // 话题
@@ -647,18 +702,19 @@
       });
     }
 
-    // 商品 / 付费内容
+    // 商品 / 付费内容 / 带货
     var product = aweme.product_info || aweme.product || {};
     if (isObj(product)) {
-      if (product.product_id || product.id) { d.productId = String(product.product_id || product.id); d.isProduct = true; }
+      if (product.product_id || product.id) { d.productId = String(product.product_id || product.id); }
       if (product.title) d.productTitle = product.title;
     }
+    d.isProduct = detectProduct(aweme, product);
 
     return d;
   }
 
   /* =======================================================================
-   * 3. 功能 B：规则匹配（语义与官方 checkFilterWithRule 一致）
+   * 3. 功能 B：规则匹配（语义与官方 checkFilterWithRule 一致，兼容上游规则 JSON）
    * ===================================================================== */
 
   var AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -690,35 +746,69 @@
     unsafeWindow: win
   };
 
+  /** 判断 ruleValue 是否为函数表达式（function(...){} / async function / 箭头函数） */
+  function looksLikeFunctionExpression(s) {
+    return /^(async\s+)?function\b/.test(s) ||
+      /^\(?\s*(async\s+)?(?:[\w$]+(?:\s*,\s*[\w$]+)*)?\s*\)?\s*=>/.test(s);
+  }
+
   /**
-   * 编译自定义函数。
+   * 把 ruleValue 编译成函数。兼容三种写法：
+   *   1) 函数体：return /xx/.test(data.transformAwemeInfo.desc);
+   *   2) 函数表达式：function (data) { return true; }
+   *   3) 箭头函数：(data) => true
+   */
+  function sourceToFunction(src, asyncMode) {
+    var s = String(src === undefined || src === null ? "" : src).trim();
+    if (!s) return null;
+    var Ctor = asyncMode ? AsyncFunction : Function;
+    if (looksLikeFunctionExpression(s)) {
+      try {
+        var f = Function("return (" + s + ");")(); // 表达式本身可能是 async function，不能用 AsyncFunction 包一层（会返回 Promise）
+        if (typeof f === "function") return f;
+      } catch (e) {}
+    }
+    try { return new Ctor("data", '"use strict";\n' + s); } catch (e) { return null; }
+  }
+
+  /**
+   * 编译并缓存自定义函数。
    * asyncMode=true 使用 AsyncFunction（对应官方 createFunction(..., true)），支持函数体里的 await；
-   * asyncMode=false 使用普通 Function，供 XHR 同步 getter 路径使用。
+   * asyncMode=false 使用普通 Function，供 XHR 同步路径使用。
    */
   function getCompiledFunction(body, asyncMode) {
     var cache = asyncMode ? functionCacheAsync : functionCacheSync;
     if (cache.has(body)) return cache.get(body);
-    var fn;
-    try {
-      fn = asyncMode
-        ? new AsyncFunction("data", '"use strict";\n' + body)
-        : new Function("data", '"use strict";\n' + body);
-      fn = fn.bind(FN_CONTEXT);
-    } catch (e) {
-      if (!asyncMode) {
-        // 同步编译失败多半是函数体含 await；异步编译器能编译则静默跳过（XHR 路径不支持 await）
-        try {
-          new AsyncFunction("data", body);
-        } catch (e2) {
-          warn("自定义函数编译失败", e);
-        }
-      } else {
-        warn("自定义函数编译失败", e);
-      }
+    var fn = sourceToFunction(body, asyncMode === true);
+    if (!fn && asyncMode !== true && sourceToFunction(body, true)) {
+      // 同步编译失败但异步能编译 → 多半含 await，XHR 同步路径忽略，不刷警告
       fn = null;
+    } else if (!fn && asyncMode === true) {
+      warn("自定义函数编译失败", body);
     }
     cache.set(body, fn);
     return fn;
+  }
+
+  /**
+   * 生成自定义函数的 data 参数。
+   * transformAwemeInfo 既可当函数调用（data.transformAwemeInfo()，返回解析后的字典），
+   * 也可当对象取属性（data.transformAwemeInfo.desc），兼容两种上游写法。
+   */
+  function makeFunctionContext(option, info) {
+    var raw = info && info.__rawAweme ? info.__rawAweme : info;
+    var tf = function () { return info; };
+    if (info) {
+      for (var k in info) {
+        if (Object.prototype.hasOwnProperty.call(info, k)) tf[k] = info[k];
+      }
+      tf.__rawAweme = raw;
+    }
+    return {
+      ruleKey: option ? option.ruleName : undefined,
+      transformAwemeInfo: tf,
+      awemeInfo: raw
+    };
   }
 
   /** 正则匹配：官方为 String.prototype.match(字符串)，字符串会隐式转正则 */
@@ -735,15 +825,18 @@
     return re.test(value);
   }
 
-  /** 数值比较：官方支持 >= > = <= <，取规则值里第一个数字 */
+  /** 数值比较：官方支持 >= > = <= < !=，取规则值里第一个数字（支持负数/小数） */
   function compareNumber(value, ruleValue) {
     if (typeof ruleValue !== "string") return false;
     var r = ruleValue.trim();
-    var m = r.match(/(\d+)/);
+    var m = r.match(/(-?\d+(?:\.\d+)?)/);
     if (!m) return false;
     var n = Number(m[1]);
-    if (r.indexOf(">") === 0) return r.indexOf(">=") === 0 ? value >= n : value > n;
-    if (r.indexOf("<") === 0) return r.indexOf("<=") === 0 ? value <= n : value < n;
+    if (r.indexOf(">=") === 0) return value >= n;
+    if (r.indexOf("<=") === 0) return value <= n;
+    if (r.indexOf("!=") === 0) return value !== n;
+    if (r.indexOf("<") === 0) return value < n;
+    if (r.indexOf(">") === 0) return value > n;
     if (r.indexOf("=") === 0) return value === n;
     return false;
   }
@@ -754,18 +847,14 @@
    * asyncMode=true ：返回 Promise<boolean>（fetch 路径，自定义函数支持 await）。
    */
   function matchOne(value, option, info, asyncMode) {
-    if (value === undefined || value === null) return false;
+    if (!option) return false;
     if (option.ruleValue === undefined || option.ruleValue === null) return false;
 
     if (option.isFunctionHandler) {
       var fn = getCompiledFunction(String(option.ruleValue), asyncMode === true);
       if (!fn) return false;
       try {
-        var result = fn({
-          ruleKey: option.ruleName,
-          transformAwemeInfo: info,
-          awemeInfo: info && info.__rawAweme ? info.__rawAweme : info
-        });
+        var result = fn.call(FN_CONTEXT, makeFunctionContext(option, info));
         if (asyncMode === true) return Promise.resolve(result).then(function (v) { return v === true; });
         if (result && typeof result.then === "function") return false; // 同步路径忽略异步规则
         return result === true;
@@ -775,6 +864,7 @@
       }
     }
 
+    if (value === undefined || value === null) return false;
     var rv = option.ruleValue;
     if (typeof value === "string") return testMatch(value, rv);
     if (Array.isArray(value)) {
@@ -798,6 +888,31 @@
     return Array.isArray(option.ruleName) ? option.ruleName : [option.ruleName];
   }
 
+  /** 单个匹配条件：函数规则不要求 info 存在同名属性；普通规则逐个属性尝试 */
+  function optionHitSync(option, info) {
+    if (!option) return false;
+    if (option.isFunctionHandler === true) return matchOne(undefined, option, info, false) === true;
+    var names = namesOf(option);
+    for (var i = 0; i < names.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(info, names[i])) continue;
+      if (matchOne(info[names[i]], option, info, false) === true) return true;
+    }
+    return false;
+  }
+
+  async function optionHitAsync(option, info) {
+    if (!option) return false;
+    if (option.isFunctionHandler === true) {
+      return (await Promise.resolve(matchOne(undefined, option, info, true))) === true;
+    }
+    var names = namesOf(option);
+    for (var i = 0; i < names.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(info, names[i])) continue;
+      if (matchOne(info[names[i]], option, info, false) === true) return true;
+    }
+    return false;
+  }
+
   /** 同步版规则检查（用于 XHR 路径） */
   function checkRulesSync(rules, info, scope) {
     for (var i = 0; i < rules.length; i++) {
@@ -805,14 +920,9 @@
       if (!rule || rule.enable === false) continue;
       var data = rule.data || {};
       if (!scopeMatches(data.scope, scope)) continue;
-      var names = namesOf(data);
-      for (var j = 0; j < names.length; j++) {
-        if (!Object.prototype.hasOwnProperty.call(info, names[j])) continue;
-        var r = matchOne(info[names[j]], data, info, false);
-        if (r !== true) continue; // Promise 视为未命中
-        if (!checkDynamicSync(rule.dynamicData, info)) continue;
-        return rule;
-      }
+      if (!optionHitSync(data, info)) continue;
+      if (!checkDynamicSync(rule.dynamicData, info)) continue;
+      return rule;
     }
     return null;
   }
@@ -820,14 +930,7 @@
   function checkDynamicSync(dynamicData, info) {
     if (!Array.isArray(dynamicData) || dynamicData.length === 0) return true;
     for (var i = 0; i < dynamicData.length; i++) {
-      var opt = dynamicData[i];
-      var hit = false;
-      var names = namesOf(opt);
-      for (var j = 0; j < names.length; j++) {
-        if (!Object.prototype.hasOwnProperty.call(info, names[j])) continue;
-        if (matchOne(info[names[j]], opt, info, false) === true) { hit = true; break; }
-      }
-      if (!hit) return false; // 多组条件为 AND
+      if (!optionHitSync(dynamicData[i], info)) return false; // 多组条件为 AND
     }
     return true;
   }
@@ -839,25 +942,9 @@
       if (!rule || rule.enable === false) continue;
       var data = rule.data || {};
       if (!scopeMatches(data.scope, scope)) continue;
-      // 非函数规则全部同步判定（v1.0.10）：内置匹配器都是同步的，跳过 await/Promise 开销
-      if (data.isFunctionHandler !== true) {
-        var namesS = namesOf(data);
-        for (var js = 0; js < namesS.length; js++) {
-          if (!Object.prototype.hasOwnProperty.call(info, namesS[js])) continue;
-          if (matchOne(info[namesS[js]], data, info, false) !== true) continue;
-          if (!checkDynamicSync(rule.dynamicData, info)) continue;
-          return rule;
-        }
-        continue;
-      }
-      var names = namesOf(data);
-      for (var j = 0; j < names.length; j++) {
-        if (!Object.prototype.hasOwnProperty.call(info, names[j])) continue;
-        var r = matchOne(info[names[j]], data, info, true);
-        if ((await Promise.resolve(r)) !== true) continue;
-        if (!(await checkDynamicAsync(rule.dynamicData, info))) continue;
-        return rule;
-      }
+      if (!(await optionHitAsync(data, info))) continue;
+      if (!(await checkDynamicAsync(rule.dynamicData, info))) continue;
+      return rule;
     }
     return null;
   }
@@ -865,15 +952,7 @@
   async function checkDynamicAsync(dynamicData, info) {
     if (!Array.isArray(dynamicData) || dynamicData.length === 0) return true;
     for (var i = 0; i < dynamicData.length; i++) {
-      var opt = dynamicData[i];
-      var hit = false;
-      var names = namesOf(opt);
-      for (var j = 0; j < names.length; j++) {
-        if (!Object.prototype.hasOwnProperty.call(info, names[j])) continue;
-        var r = matchOne(info[names[j]], opt, info, true);
-        if ((await Promise.resolve(r)) === true) { hit = true; break; }
-      }
-      if (!hit) return false;
+      if (!(await optionHitAsync(dynamicData[i], info))) return false;
     }
     return true;
   }
@@ -895,12 +974,12 @@
   }
 
   /* =======================================================================
-   * 4. 功能 B：接口拦截（URL 与响应结构照抄官方 execFilter）
+   * 4. 功能 B：接口拦截、响应过滤与响应体改写
    * ===================================================================== */
 
-  /** 返回 {scope, type}；type: 1..4 对应官方 4 种响应结构；type 5 不过滤，直接忽略 */
+  /** 返回 {scope, type}；type: 1..4 对应 4 种响应结构；未识别返回 null */
   function classify(urlString) {
-    // 快速预筛（v1.0.10）：所有被拦截的接口 URL 都含 /aweme/，其余请求直接跳过，避免每请求都 new URL 解析
+    // 快速预筛：所有被拦截的接口 URL 都含 /aweme/，其余请求直接跳过
     if (typeof urlString !== "string" || urlString.indexOf("/aweme/") === -1) return null;
     var pathname;
     try {
@@ -909,18 +988,29 @@
       return null;
     }
     if (pathname.indexOf("/aweme/v1/web/tab/feed") === 0) return { scope: "xhr-tab", type: 1 };
-    if (pathname.indexOf("/aweme/v1/web/aweme/post/") === 0) return { scope: "xhr-userHome", type: 1 };
-    if (pathname.indexOf("/aweme/v1/web/mix/aweme/") === 0) return { scope: "xhr-mix", type: 1 };
-    if (pathname.indexOf("/aweme/v1/web/aweme/related/") === 0) return { scope: "xhr-related", type: 1 };
+    if (pathname.indexOf("/aweme/v1/web/aweme/post") === 0) return { scope: "xhr-userHome", type: 1 };
+    if (pathname.indexOf("/aweme/v1/web/mix/aweme") === 0) return { scope: "xhr-mix", type: 1 };
+    if (pathname.indexOf("/aweme/v1/web/aweme/related") === 0) return { scope: "xhr-related", type: 1 };
     if (pathname.indexOf("/aweme/v1/web/follow/feed") === 0) return { scope: "xhr-follow", type: 2 };
     if (pathname.indexOf("/aweme/v1/web/familiar/feed") === 0) return { scope: "xhr-familiar", type: 2 };
     if (pathname.indexOf("/aweme/v1/web/module/feed") === 0) return { scope: "xhr-module", type: 3 };
     if (pathname.indexOf("/aweme/v2/web/module/feed") === 0) return { scope: "xhr-module", type: 1 };
-    if (
-      pathname.indexOf("/aweme/v1/web/general/search/single/") === 0 ||
-      pathname.indexOf("/aweme/v1/web/search/item/") === 0
-    ) return { scope: "xhr-search", type: 4 };
+    if (pathname.indexOf("/aweme/v1/web/channel/feed") === 0 ||
+        pathname.indexOf("/aweme/v1/web/channel/aweme") === 0) return { scope: "xhr-channel", type: 1 };
+    if (pathname.indexOf("/aweme/v1/web/general/search/") === 0 ||
+        pathname.indexOf("/aweme/v1/web/search/") === 0) return { scope: "xhr-search", type: 4 };
     return null;
+  }
+
+  /** 取响应里的视频列表数组引用（就地修改即可写回） */
+  function getListRef(meta, data) {
+    if (!isObj(data)) return null;
+    var list = null;
+    if (meta.type === 1) list = data.aweme_list || (isObj(data.data) && data.data.aweme_list);
+    else if (meta.type === 2) list = data.data;
+    else if (meta.type === 3) list = data.cards;
+    else if (meta.type === 4) list = data.data;
+    return Array.isArray(list) ? list : null;
   }
 
   /** 从列表项里取出 aweme 对象 */
@@ -928,245 +1018,319 @@
     if (!isObj(item)) return {};
     if (meta.type === 1) return item;
     if (meta.type === 2) {
-      var a = item.aweme || {};
-      if (isObj(item.cell_room)) a.cell_room = item.cell_room;
+      var a = item.aweme || item.aweme_info || {};
+      if (isObj(a) && isObj(item.cell_room)) a.cell_room = item.cell_room;
       return a;
     }
-    if (meta.type === 3) return toJSON(item.aweme || "{}");
-    if (meta.type === 4) return item.aweme_info || {};
+    if (meta.type === 3) {
+      var raw = item.aweme;
+      if (typeof raw === "string") return toJSON(raw) || {};
+      return isObj(raw) ? raw : item;
+    }
+    if (meta.type === 4) return item.aweme_info || item.aweme || {};
     return {};
   }
 
-  /** 同步处理一段响应文本，返回 {text, removed, total} */
-  var lastFilterMs = 0;
-  function processResponseSync(meta, text, rules) {
-    var t0 = Date.now();
-    var data = toJSON(text);
-    var list = null;
-    if (meta.type === 1) list = data.aweme_list;
-    else if (meta.type === 2) list = data.data;
-    else if (meta.type === 3) list = data.cards;
-    else if (meta.type === 4) list = data.data;
-    if (!Array.isArray(list)) return { text: text, removed: 0, total: 0 };
+  function ruleId(rule) {
+    return (rule && (rule.uuid || rule.name)) || "unknown";
+  }
 
-    var total = list.length;
-    var removed = 0;
-    var hits = [];
+  /** 同步过滤一个响应对象里的列表，返回 {removed,total,hits} */
+  function processListSync(meta, data, rules) {
+    var list = getListRef(meta, data);
+    if (!list) return { removed: 0, total: 0, hits: [] };
+    var total = 0, removed = 0, hits = [];
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       // 搜索结果的合集项：内部 mix_items 逐个过滤，全被过滤则移除整项
       if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
+        total++;
         var mixItems = item.aweme_mix_info.mix_items;
         for (var k = 0; k < mixItems.length; k++) {
-          var infoMix = parseAwemeInfo(mixItems[k]);
-          var ruleMix = checkRulesSync(rules, infoMix, meta.scope); if (ruleMix) { mixItems.splice(k--, 1); removed++; hits.push(ruleMix.uuid || ruleMix.name || "unknown"); }
-        }
-        if (mixItems.length === 0) { list.splice(i--, 1); }
-        continue;
-      }
-      var info = parseAwemeInfo(extractAweme(meta, item));
-      var ruleHit = checkRulesSync(rules, info, meta.scope); if (ruleHit) { list.splice(i--, 1); removed++; hits.push(ruleHit.uuid || ruleHit.name || "unknown"); }
-    }
-    lastFilterMs = Date.now() - t0;
-    addStats(hits);
-    if (removed === 0) return { text: text, removed: 0, total: total };
-    lastFilterMs = Date.now() - t0;
-    return { text: JSON.stringify(data), removed: removed, total: total };
-  }
-
-  /** 异步处理（fetch 路径，支持 await 自定义函数） */
-  function hasAsyncFunctionRule(rules) {
-    for (var ri = 0; ri < rules.length; ri++) {
-      var d = rules[ri] && rules[ri].data;
-      if (d && d.isFunctionHandler === true && !getCompiledFunction(String(d.ruleValue), false)) return true;
-    }
-    return false;
-  }
-  async function processResponseAsync(meta, text, rules) {
-    var t0 = Date.now();
-    var data = toJSON(text);
-    var list = null;
-    if (meta.type === 1) list = data.aweme_list;
-    else if (meta.type === 2) list = data.data;
-    else if (meta.type === 3) list = data.cards;
-    else if (meta.type === 4) list = data.data;
-    if (!Array.isArray(list)) return { text: text, removed: 0, total: 0 };
-    // 无 await 型函数规则时整段走同步（v1.0.11）：滚动分页不再产生每视频一次的微任务
-    if (!hasAsyncFunctionRule(rules)) return processResponseSync(meta, text, rules);
-
-    var total = list.length;
-    var removed = 0;
-    var hits = [];
-    for (var i = 0; i < list.length; i++) {
-      var item = list[i];
-      if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
-        var mixItems = item.aweme_mix_info.mix_items;
-        for (var k = 0; k < mixItems.length; k++) {
-          var infoMix = parseAwemeInfo(mixItems[k]);
-          var ruleMixA = await checkRulesAsync(rules, infoMix, meta.scope); if (ruleMixA) { mixItems.splice(k--, 1); removed++; hits.push(ruleMixA.uuid || ruleMixA.name || "unknown"); }
+          var mi = mixItems[k];
+          var infoMix = parseAwemeInfo(isObj(mi) && mi.aweme_info ? mi.aweme_info : mi);
+          var ruleMix = checkRulesSync(rules, infoMix, meta.scope);
+          if (ruleMix) { mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix)); }
         }
         if (mixItems.length === 0) list.splice(i--, 1);
         continue;
       }
+      total++;
       var info = parseAwemeInfo(extractAweme(meta, item));
-      var ruleHitA = await checkRulesAsync(rules, info, meta.scope); if (ruleHitA) { list.splice(i--, 1); removed++; hits.push(ruleHitA.uuid || ruleHitA.name || "unknown"); }
+      var ruleHit = checkRulesSync(rules, info, meta.scope);
+      if (ruleHit) { list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit)); }
     }
+    return { removed: removed, total: total, hits: hits };
+  }
+
+  /** 异步过滤（fetch 路径，支持 await 自定义函数） */
+  async function processListAsync(meta, data, rules) {
+    var list = getListRef(meta, data);
+    if (!list) return { removed: 0, total: 0, hits: [] };
+    var total = 0, removed = 0, hits = [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
+        total++;
+        var mixItems = item.aweme_mix_info.mix_items;
+        for (var k = 0; k < mixItems.length; k++) {
+          var mi = mixItems[k];
+          var infoMix = parseAwemeInfo(isObj(mi) && mi.aweme_info ? mi.aweme_info : mi);
+          var ruleMix = await checkRulesAsync(rules, infoMix, meta.scope);
+          if (ruleMix) { mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix)); }
+        }
+        if (mixItems.length === 0) list.splice(i--, 1);
+        continue;
+      }
+      total++;
+      var info = parseAwemeInfo(extractAweme(meta, item));
+      var ruleHit = await checkRulesAsync(rules, info, meta.scope);
+      if (ruleHit) { list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit)); }
+    }
+    return { removed: removed, total: total, hits: hits };
+  }
+
+  /** 规则里是否含必须异步执行的自定义函数（函数体含 await / async 函数 / 同步无法编译） */
+  function ruleNeedsAsync(rule) {
+    var d = rule && rule.data;
+    if (!d || d.isFunctionHandler !== true) return false;
+    var src = String(d.ruleValue || "");
+    if (/(^|[^\w$])await([^\w$]|$)/.test(src)) return true;
+    if (/^async\s+(function|\()/.test(src.trim())) return true;
+    return getCompiledFunction(src, false) === null;
+  }
+  function hasAsyncFunctionRule(rules) {
+    for (var i = 0; i < rules.length; i++) {
+      if (ruleNeedsAsync(rules[i])) return true;
+    }
+    return false;
+  }
+
+  /** 同步处理一段响应文本，返回 {text, removed, total, hits}；opts.stats=false 时不写统计 */
+  var lastFilterMs = 0;
+  function processResponseSync(meta, text, rules, opts) {
+    var t0 = Date.now();
+    var data = toJSON(text);
+    var res = processListSync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
-    addStats(hits);
-    if (removed === 0) return { text: text, removed: 0, total: total };
+    if (res.removed > 0) {
+      if (!opts || opts.stats !== false) addStats(res.hits);
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
+    }
+    return { text: text, removed: 0, total: res.total, hits: res.hits };
+  }
+
+  /** 异步处理（fetch 路径）；无 await 型函数规则时自动退化到同步实现 */
+  async function processResponseAsync(meta, text, rules, opts) {
+    if (!hasAsyncFunctionRule(rules)) return processResponseSync(meta, text, rules, opts);
+    var t0 = Date.now();
+    var data = toJSON(text);
+    var res = await processListAsync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
-    return { text: JSON.stringify(data), removed: removed, total: total };
+    if (res.removed > 0) {
+      if (!opts || opts.stats !== false) addStats(res.hits);
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
+    }
+    return { text: text, removed: 0, total: res.total, hits: res.hits };
   }
 
   function report(meta, res) {
-    if (res.removed > 0) log("过滤器 " + meta.scope + "：本次 " + res.total + " 个视频，移除 " + res.removed + " 个" + (lastFilterMs > 30 ? "，过滤耗时 " + lastFilterMs + "ms" : ""));
+    if (res && res.removed > 0) {
+      log("过滤器 " + meta.scope + "：本次 " + res.total + " 个视频，移除 " + res.removed + " 个" + (lastFilterMs > 30 ? "，过滤耗时 " + lastFilterMs + "ms" : ""));
+    }
   }
 
   var filterEnableCache = null;
   function filterEnabled() {
-    // 缓存（v1.0.10）：此前每请求一次 GM IPC；切换开关后会刷新页面，无需失效机制
     if (filterEnableCache === null) filterEnableCache = gv(KEY.filterEnable, true) !== false;
     return filterEnableCache;
   }
 
+  /* ---------------- fetch hook ---------------- */
+
   var rawFetchRef = null;
+
   function installFetchHook() {
-    if (typeof win.fetch !== "function") return;
+    if (typeof win.fetch !== "function" || win.fetch.__dyHooked) return;
     var rawFetch = win.fetch;
     rawFetchRef = rawFetch;
-    win.fetch = function (input, init) {
-      var url = typeof input === "string" ? input : (input && input.url) || "";
-      var meta = classify(url);
-      if (meta) {
-        meta.__dy_lastUrl = String(url);
-        meta.__dy_method = String((init && init.method) || (typeof input !== "string" && input && input.method) || "GET").toUpperCase();
-        meta.__dy_body = (init && init.body != null) ? String(init.body) : null;
-      }
-      var promise = rawFetch.apply(this, arguments);
-      if (!meta || !filterEnabled()) return promise;
+    var hooked = function (input, init) {
+      var req = null;
+      try { req = captureFetchRequest(input, init); } catch (e) { req = null; }
+      var meta = req ? classify(req.url) : null;
+      if (!meta || !filterEnabled()) return rawFetch.apply(this, arguments);
       var rules = getRules();
-      if (!rules.length) return promise;
-
-      return promise.then(async function (response) {
-        try {
-          if (!response || typeof response.text !== "function") return response;
-          // 只处理 JSON / 文本响应，避免消费图片、视频等二进制 body
-          var ct = response.headers && response.headers.get ? response.headers.get("content-type") || "" : "";
-          if (ct && ct.indexOf("json") === -1 && ct.indexOf("text") === -1 && ct.indexOf("javascript") === -1) return response;
-          var originalText = await response.text();
-          var cached = cacheGet(meta.__dy_lastUrl || "");
-          if (cached) {
-            delete prefetchCache[cacheKey(meta.__dy_lastUrl || "")];
-            originalText = cached.text;
-            var cachedRes = { text: cached.text, removed: cached.removed, total: cached.total };
-            report(meta, cachedRes);
-            response.text = function () { return Promise.resolve(cached.text); };
-            response.json = function () { return Promise.resolve(toJSON(cached.text)); };
-            return response;
-          }
-          var res = await processResponseAsync(meta, originalText, rules);
-          report(meta, res);
-          if (res.removed >= PREFETCH_THRESHOLD) prefetchNextPage(meta, originalText, res.text, rules);
-          if (res.text === originalText) {
-            response.text = function () { return Promise.resolve(originalText); };
-            response.json = function () { return Promise.resolve(toJSON(originalText)); };
-          } else {
-            response.text = function () { return Promise.resolve(res.text); };
-            response.json = function () { return Promise.resolve(toJSON(res.text)); };
-          }
-        } catch (e) {
-          warn("fetch 响应处理失败", e);
-        }
-        return response;
+      if (!rules.length) return rawFetch.apply(this, arguments);
+      return rawFetch.apply(this, arguments).then(function (response) {
+        return processFetchResponse(meta, req, response, rules);
       });
     };
+    try {
+      hooked.__dyHooked = true;
+      if (typeof rawFetch.toString === "function") hooked.toString = rawFetch.toString.bind(rawFetch);
+    } catch (e) {}
+    try { win.fetch = hooked; } catch (e) {}
+    if (win.fetch !== hooked) {
+      try { Object.defineProperty(win, "fetch", { value: hooked, configurable: true, writable: true }); } catch (e) {}
+    }
   }
 
+  async function processFetchResponse(meta, req, response, rules) {
+    var originalText = null;
+    var consumed = false;
+    try {
+      if (!response || typeof response.text !== "function") return response;
+      // 只处理 JSON / 文本响应，避免消费图片、视频等二进制 body
+      var ct = response.headers && response.headers.get ? response.headers.get("content-type") || "" : "";
+      if (ct && ct.indexOf("json") === -1 && ct.indexOf("text") === -1 && ct.indexOf("javascript") === -1) return response;
+
+      // 优先命中上一页处理完后预取的下一页（按 scope + 请求游标 + 稳定参数匹配）
+      var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
+      if (cached) {
+        consumed = true;
+        addStats(cached.hits || []);
+        report(meta, { removed: cached.removed, total: cached.total });
+        schedulePrefetch(meta, cached.text, req, rules);
+        return buildResponse(response, cached.text);
+      }
+
+      consumed = true;
+      originalText = await response.text();
+      var res = await processResponseAsync(meta, originalText, rules);
+      var outText = res.text;
+      if (res.removed > 0) {
+        // 过滤后数量偏少时，主动向后翻页补齐，避免一屏只剩零星几条
+        var refilled = await refillAsync(meta, res, req, rules);
+        outText = refilled.text;
+        report(meta, res);
+        if (mayPrefetch(meta, outText, res.removed)) schedulePrefetch(meta, outText, req, rules);
+      }
+      return buildResponse(response, outText);
+    } catch (e) {
+      warn("fetch 响应处理失败", e);
+      if (consumed && originalText !== null) {
+        try { return buildResponse(response, originalText); } catch (e2) {}
+      }
+      return response;
+    }
+  }
+
+  /* ---------------- XHR hook ---------------- */
+
+  var rawXhrOpen = null, rawXhrSend = null, rawXhrSetHeader = null;
+  var rawXhrTextDesc = null, rawXhrRespDesc = null;
+
   function installXHRHook() {
-    var XHR = win.XMLHttpRequest;
-    if (!XHR || !XHR.prototype) return;
-    var desc = Object.getOwnPropertyDescriptor(XHR.prototype, "responseText");
-    var rawGet = desc && desc.get;
-    if (!rawGet) return;
+    var X = win.XMLHttpRequest;
+    if (!X || !X.prototype || X.prototype.__dyHooked) return;
+    var proto = X.prototype;
+    rawXhrTextDesc = Object.getOwnPropertyDescriptor(proto, "responseText");
+    rawXhrRespDesc = Object.getOwnPropertyDescriptor(proto, "response");
+    if (!rawXhrTextDesc || !rawXhrTextDesc.get) return;
+    rawXhrOpen = proto.open;
+    rawXhrSend = proto.send;
+    rawXhrSetHeader = proto.setRequestHeader;
 
-    var rawOpen = XHR.prototype.open;
-    var rawSend = XHR.prototype.send;
-
-    XHR.prototype.open = function (method, url) {
-      this.__dy_url = String(url);
-      this.__dy_method = String(method || "GET").toUpperCase();
-      return rawOpen.apply(this, arguments);
+    proto.open = function (method, url) {
+      try {
+        this.__dyReq = { url: String(url), method: String(method || "GET").toUpperCase(), headers: {}, body: null, cursor: "0" };
+      } catch (e) {}
+      return rawXhrOpen.apply(this, arguments);
     };
-
-    XHR.prototype.send = function () {
-      var xhr = this;
-      var meta = classify(xhr.__dy_url || "");
-      if (meta) {
-        meta.__dy_lastUrl = String(xhr.__dy_url || "");
-        meta.__dy_method = xhr.__dy_method || "GET";
-        meta.__dy_body = arguments.length ? String(arguments[0]) : null;
+    proto.setRequestHeader = function (k, v) {
+      try { if (this.__dyReq) this.__dyReq.headers[String(k)] = String(v); } catch (e) {}
+      return rawXhrSetHeader.apply(this, arguments);
+    };
+    proto.send = function (body) {
+      var req = this.__dyReq;
+      if (req) {
+        req.body = (body !== undefined && body !== null) ? String(body) : null;
+        try { req.cursor = reqCursor(req.url, req.body); } catch (e) {}
       }
-      if (meta && filterEnabled() && getRules().length) {
-        var patched = false;
-        var patch = function () {
-          if (patched) return;
-          patched = true;
-          try {
-            var memo = null;
-            Object.defineProperty(xhr, "responseText", {
-              configurable: true,
-              get: function () {
-                var text = rawGet.call(xhr);
-                if (memo && text === memo.in) { report(meta, memo); return memo.out; }
-                try {
-                  var cached = cacheGet(meta.__dy_lastUrl || "");
-                  if (cached) {
-                    delete prefetchCache[cacheKey(meta.__dy_lastUrl || "")];
-                    memo = { in: text, out: cached.text, removed: cached.removed, total: cached.total };
-                    report(meta, memo);
-                    return cached.text;
-                  }
-                  var res = processResponseSync(meta, text, getRules());
-                  memo = { in: text, out: res.text, removed: res.removed, total: res.total };
-                  report(meta, res);
-                  if (res.removed >= PREFETCH_THRESHOLD) prefetchNextPage(meta, text, res.text, getRules());
-                  return res.text;
-                } catch (e) {
-                  warn("XHR 响应处理失败", e);
-                  return text;
-                }
-              }
-            });
-            var respDesc = Object.getOwnPropertyDescriptor(XHR.prototype, "response");
-            if (respDesc && respDesc.get) {
-              var rawRespGet = respDesc.get;
-              Object.defineProperty(xhr, "response", {
-                configurable: true,
-                get: function () {
-                  var v = rawRespGet.call(xhr);
-                  if (typeof v === "string") {
-                    if (memo && v === memo.in) return memo.out;
-                    try {
-                      var r2 = processResponseSync(meta, v, getRules());
-                      memo = { in: v, out: r2.text, removed: r2.removed, total: r2.total };
-                      return r2.text;
-                    } catch (e) { return v; }
-                  }
-                  return v;
-                }
-              });
-            }
-          } catch (e) {
-            warn("XHR getter 改写失败", e);
+      try { installXhrInstanceHook(this, req); } catch (e) { warn("XHR hook 安装失败", e); }
+      return rawXhrSend.apply(this, arguments);
+    };
+    proto.__dyHooked = true;
+  }
+
+  function installXhrInstanceHook(xhr, req) {
+    if (!req || xhr.__dyInstalled) return;
+    var meta = classify(req.url);
+    if (!meta || !filterEnabled() || !getRules().length) return;
+    xhr.__dyInstalled = true;
+    var state = { rawKey: null, outText: null, rawObj: null, outObj: null };
+
+    function filteredText(raw) {
+      if (typeof raw !== "string" || raw === "") return raw;
+      if (state.rawKey === raw) return state.outText;
+      var out = raw;
+      try {
+        var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
+        if (cached) {
+          addStats(cached.hits || []);
+          report(meta, { removed: cached.removed, total: cached.total });
+          out = cached.text;
+          schedulePrefetch(meta, cached.text, req, getRules());
+        } else {
+          var rules = getRules();
+          var res = processResponseSync(meta, raw, rules);
+          if (res.removed > 0) {
+            res = refillSync(meta, res, req, rules);
+            report(meta, res);
+            if (mayPrefetch(meta, res.text, res.removed)) schedulePrefetch(meta, res.text, req, rules);
           }
-        };
-        // readyState 变化到 HEADERS_RECEIVED 后即可安装 getter
-        xhr.addEventListener("readystatechange", function () {
-          if (xhr.readyState >= 2) patch();
-        });
+          out = res.text;
+        }
+      } catch (e) {
+        warn("XHR 响应处理失败", e);
+        out = raw;
       }
-      return rawSend.apply(this, arguments);
-    };
+      state.rawKey = raw;
+      state.outText = out;
+      return out;
+    }
+
+    // 在 send() 时就改写实例 getter：同步 XHR 也能拦截，且不依赖页面何时注册回调
+    try {
+      Object.defineProperty(xhr, "responseText", {
+        configurable: true,
+        enumerable: true,
+        get: function () {
+          var raw;
+          try { raw = rawXhrTextDesc.get.call(xhr); } catch (e) { return ""; }
+          try { return filteredText(raw); } catch (e) { return raw; }
+        }
+      });
+    } catch (e) { warn("XHR responseText 改写失败", e); }
+
+    if (rawXhrRespDesc && rawXhrRespDesc.get) {
+      try {
+        Object.defineProperty(xhr, "response", {
+          configurable: true,
+          enumerable: true,
+          get: function () {
+            var v;
+            try { v = rawXhrRespDesc.get.call(xhr); } catch (e) { return null; }
+            try {
+              if (typeof v === "string") return filteredText(v);
+              if (v && typeof v === "object" && xhr.responseType === "json") {
+                if (state.rawObj === v) return state.outObj;
+                var rawStr = JSON.stringify(v);
+                var outStr = filteredText(rawStr);
+                var outObj = v;
+                if (outStr !== rawStr) {
+                  try { outObj = JSON.parse(outStr); } catch (e) { outObj = v; }
+                }
+                state.rawObj = v;
+                state.outObj = outObj;
+                return outObj;
+              }
+            } catch (e) { warn("XHR response 处理失败", e); }
+            return v;
+          }
+        });
+      } catch (e) { warn("XHR response 改写失败", e); }
+    }
   }
 
   /* =======================================================================
@@ -1460,101 +1624,412 @@
 
   /* ---------------- 面板骨架 ---------------- */
 
-  /* --- 预加载下一条（v1.0.13）：移除过多时主动请求下一页并缓存过滤结果 --- */
-  var prefetchCache = {};       // url -> { text, removed, total, ts }
-  var prefetchInflight = {};    // url -> true（防重入）
-  var PREFETCH_THRESHOLD = 5;   // 单次移除 >= 5 条时触发预加载
-  var PREFETCH_MAX_CACHE = 3;   // 缓存最多保留 3 个 URL
-  function extractCursor(data, metaType) {
-    // 抖音各接口的游标字段：has_more(1=有更多) + max_cursor/min_cursor/cursor
+  /* --- 过滤后补页 / 预取（v2.0）：按游标翻页补齐 + 按 cursor 归一化缓存 --- */
+
+  var MIN_REMAIN = 4;            // 过滤后剩余少于该数量时主动向后补页
+  var MAX_REFILL_ASYNC = 3;      // fetch 路径单次最多补页数
+  var MAX_REFILL_SYNC = 2;       // XHR 路径单次最多补页数（同步 XHR，避免卡顿）
+  var MAX_PREFETCH_PAGES = 3;    // 预取时最多连续翻页数
+  var NEXT_CACHE_MAX = 8;        // 预取缓存条数上限
+  var NEXT_CACHE_TTL = 30000;    // 预取缓存有效期 ms
+  var nextCache = {};            // key -> { text, removed, total, hits, ts }
+  var nextInflight = {};         // key -> true（防重入）
+
+  var VOLATILE_PARAMS = {
+    a_bogus: 1, msToken: 1, "X-Bogus": 1, "x-bogus": 1, x_bogus: 1,
+    _signature: 1, signature: 1, "x-secsdk-csrf-token": 1
+  };
+
+  /** 稳定 URL 键：去掉签名/游标等每次变化的参数，避免缓存因 a_bogus 变化而永不命中 */
+  function stableUrlKey(urlString) {
+    try {
+      var u = new URL(urlString, win.location.href);
+      var parts = [];
+      u.searchParams.forEach(function (v, k) {
+        if (VOLATILE_PARAMS[k] || k === "max_cursor" || k === "cursor" || k === "offset") return;
+        parts.push(k + "=" + v);
+      });
+      parts.sort();
+      return u.pathname + "?" + parts.join("&");
+    } catch (e) { return String(urlString || ""); }
+  }
+
+  /** 缓存键：scope + 请求游标 + 稳定 URL 参数 */
+  function cacheKeyFor(meta, cursor, req) {
+    var c = (cursor === undefined || cursor === null || cursor === "") ? "0" : String(cursor);
+    return (meta ? meta.scope : "?") + "|" + c + "|" + stableUrlKey(req && req.url);
+  }
+
+  function cacheTake(key) {
+    if (!Object.prototype.hasOwnProperty.call(nextCache, key)) return null;
+    var e = nextCache[key];
+    delete nextCache[key];
+    if (!e || Date.now() - e.ts > NEXT_CACHE_TTL) return null;
+    return e;
+  }
+
+  function cachePut(key, entry) {
+    entry.ts = Date.now();
+    nextCache[key] = entry;
+    var keys = Object.keys(nextCache);
+    if (keys.length > NEXT_CACHE_MAX) {
+      keys.sort(function (a, b) { return nextCache[a].ts - nextCache[b].ts; });
+      for (var i = 0; i < keys.length - NEXT_CACHE_MAX; i++) delete nextCache[keys[i]];
+    }
+  }
+
+  /** 从 URL query 或 body（表单/JSON）里取当前请求的游标值 */
+  function reqCursor(url, body) {
+    try {
+      var u = new URL(url, win.location.href);
+      var v = u.searchParams.get("max_cursor");
+      if (v === null) v = u.searchParams.get("cursor");
+      if (v === null) v = u.searchParams.get("offset");
+      if (v !== null) return String(v);
+    } catch (e) {}
+    if (body !== null && body !== undefined) {
+      var s = String(body);
+      var m = s.match(/(?:^|[&?])(?:max_cursor|cursor|offset)=(-?\d+)/) ||
+              s.match(/"(?:max_cursor|cursor|offset)"\s*:\s*"?(-?\d+)/);
+      if (m) return m[1];
+    }
+    return "0";
+  }
+
+  /** 从响应对象里读游标与 has_more */
+  function extractCursorInfo(data) {
     if (!isObj(data)) return { hasMore: false, cursor: null };
-    var hasMore = false, cursor = null;
-    if (data.has_more !== undefined) hasMore = data.has_more === 1 || data.has_more === true;
-    else if (data.data && isObj(data.data) && data.data.has_more !== undefined) hasMore = data.data.has_more === 1 || data.data.has_more === true;
+    var hasMore, cursor;
+    var inner = isObj(data.data) && !Array.isArray(data.data) ? data.data : null;
+    if (data.has_more !== undefined) hasMore = data.has_more;
+    else if (inner && inner.has_more !== undefined) hasMore = inner.has_more;
     if (data.max_cursor !== undefined) cursor = data.max_cursor;
     else if (data.cursor !== undefined) cursor = data.cursor;
-    else if (data.data && isObj(data.data) && data.data.max_cursor !== undefined) cursor = data.data.max_cursor;
-    else if (data.data && isObj(data.data) && data.data.cursor !== undefined) cursor = data.data.cursor;
-    return { hasMore: hasMore, cursor: cursor };
+    else if (data.offset !== undefined) cursor = data.offset;
+    else if (inner) {
+      if (inner.max_cursor !== undefined) cursor = inner.max_cursor;
+      else if (inner.cursor !== undefined) cursor = inner.cursor;
+      else if (inner.offset !== undefined) cursor = inner.offset;
+    }
+    var hm = hasMore === 1 || hasMore === true || hasMore === "1";
+    if (cursor === undefined || cursor === null || cursor === "") cursor = null;
+    return { hasMore: hm, cursor: cursor };
   }
-  function buildNextUrl(urlString, cursor) {
+
+  /** 把补页响应的游标字段写回当前响应对象 */
+  function applyCursor(dst, src) {
+    if (!isObj(dst) || !isObj(src)) return;
+    var keys = ["has_more", "max_cursor", "cursor", "min_cursor", "offset"];
+    for (var i = 0; i < keys.length; i++) {
+      if (src[keys[i]] !== undefined) dst[keys[i]] = src[keys[i]];
+    }
+    if (isObj(dst.data) && !Array.isArray(dst.data) && isObj(src.data) && !Array.isArray(src.data)) {
+      applyCursor(dst.data, src.data);
+    }
+  }
+
+  /** 把 URL 里的游标参数改成新值（保留 a_bogus 等签名参数不动） */
+  function withCursor(urlString, cursor) {
     if (cursor === null || cursor === undefined) return null;
     try {
       var u = new URL(urlString, win.location.href);
-      // 尝试替换已有的 cursor 参数，或追加
-      var replaced = false;
-      for (var key of ["max_cursor", "cursor"]) {
-        if (u.searchParams.has(key)) { u.searchParams.set(key, String(cursor)); replaced = true; break; }
-      }
-      if (!replaced) u.searchParams.set("max_cursor", String(cursor));
+      var key = "max_cursor";
+      if (u.searchParams.has("max_cursor")) key = "max_cursor";
+      else if (u.searchParams.has("cursor")) key = "cursor";
+      else if (u.searchParams.has("offset")) key = "offset";
+      u.searchParams.set(key, String(cursor));
       return u.href;
     } catch (e) { return null; }
   }
-  function cacheKey(urlString) {
-    try { var u = new URL(urlString, win.location.href); return u.pathname + u.search; } catch (e) { return urlString; }
-  }
-  function cachePut(urlString, filtered) {
-    var key = cacheKey(urlString);
-    prefetchCache[key] = { text: filtered.text, removed: filtered.removed, total: filtered.total, ts: Date.now() };
-    // LRU：超过上限删最旧的
-    var keys = Object.keys(prefetchCache);
-    if (keys.length > PREFETCH_MAX_CACHE) {
-      keys.sort(function (a, b) { return prefetchCache[a].ts - prefetchCache[b].ts; });
-      for (var i = 0; i < keys.length - PREFETCH_MAX_CACHE; i++) delete prefetchCache[keys[i]];
-    }
-  }
-  function cacheGet(urlString) {
-    return prefetchCache[cacheKey(urlString)] || null;
-  }
+
+  /** 在请求 body（表单或 JSON）里替换游标值；找不到游标返回 null */
   function replaceCursorInBody(bodyStr, cursor) {
-    // 在请求 body（表单或 JSON）里替换游标值；无法替换返回 null
-    try {
-      var replaced = false;
-      var out = String(bodyStr).replace(/(max_cursor|cursor)(=|(":s*"?))(d+)/i, function (m0, m1, m2, num) {
-        replaced = true;
-        return m1 + m2 + String(cursor);
-      });
-      return replaced ? out : null;
-    } catch (e) { return null; }
-  }
-  function prefetchNextPage(meta, originalText, filteredText, rules) {
-    try {
-      var cursorInfo = extractCursor(toJSON(filteredText), meta.type);
-      if (!cursorInfo.hasMore || cursorInfo.cursor === null) return;
-      var lastUrl = meta.__dy_lastUrl || meta.url || "";
-      var nextUrl = buildNextUrl(lastUrl, cursorInfo.cursor);
-      if (!nextUrl) return;
-      var key = cacheKey(nextUrl);
-      if (prefetchCache[key] || prefetchInflight[key]) return; // 已缓存或正在请求
-      prefetchInflight[key] = true;
-      // 用 rawFetch/rawGet 绕过 hook，避免死循环
-      var doFetch = typeof rawFetchRef === "function" ? rawFetchRef : win.fetch;
-      // v1.0.20：保留原始请求方法与 body——POST 接口仅替换 URL 游标会拿到空页（此前 0/0 的原因）
-      var method = meta.__dy_method || "GET";
-      var reqInit = { credentials: "include" };
-      if (method !== "GET" && meta.__dy_body) {
-        var newBody = replaceCursorInBody(String(meta.__dy_body), cursorInfo.cursor);
-        if (newBody === null) { delete prefetchInflight[key]; return; } // body 里没有游标 → 放弃预加载
-        reqInit.method = method;
-        reqInit.body = newBody;
-        reqInit.headers = { "content-type": "application/x-www-form-urlencoded" };
+    if (bodyStr === null || bodyStr === undefined) return null;
+    var s = String(bodyStr);
+    var pats = [
+      [/(^|[&?])(max_cursor|cursor)=(-?\d+)/g, "$1$2=" + cursor],
+      [/(^|[&?])(offset)=(\d+)/g, "$1$2=" + cursor],
+      [/("(?:max_cursor|cursor)"\s*:\s*"?)(-?\d+)/g, "$1" + cursor],
+      [/("offset"\s*:\s*"?)(-?\d+)/g, "$1" + cursor]
+    ];
+    for (var i = 0; i < pats.length; i++) {
+      var re = pats[i][0];
+      re.lastIndex = 0;
+      if (re.test(s)) {
+        re.lastIndex = 0;
+        return s.replace(re, pats[i][1]);
       }
-      doFetch(nextUrl, reqInit).then(function (resp) {
-        return resp.text();
-      }).then(function (rawText) {
-        delete prefetchInflight[key];
-        var res = processResponseSync(meta, rawText, getRules());
-        if (!res.total) { log("预加载下一页返回空列表，放弃缓存：" + nextUrl.slice(0, 80) + "…"); return; }
-        cachePut(nextUrl, res);
-        log("预加载下一页完成：URL=" + nextUrl.slice(0, 80) + "… 移除 " + res.removed + "/" + res.total);
-      }).catch(function (e) {
-        delete prefetchInflight[key];
-        warn("预加载下一页失败", e);
-      });
-    } catch (e) {
-      warn("预加载下一页异常", e);
     }
+    return null;
   }
+
+  /** 由当前响应构造"下一页请求"（沿用原方法/头/体，只改游标） */
+  function buildNextRequest(req, data) {
+    if (!req || !req.url) return null;
+    var c = extractCursorInfo(data);
+    if (!c.hasMore || c.cursor === null) return null;
+    var nextUrl = withCursor(req.url, c.cursor);
+    if (!nextUrl) return null;
+    var method = req.method || "GET";
+    var next = { url: nextUrl, method: method, headers: {}, body: null, cursor: String(c.cursor) };
+    if (isObj(req.headers)) {
+      for (var k in req.headers) {
+        if (Object.prototype.hasOwnProperty.call(req.headers, k)) next.headers[k] = req.headers[k];
+      }
+    }
+    if (method !== "GET" && method !== "HEAD") {
+      var nb = replaceCursorInBody(req.body, c.cursor);
+      if (nb === null) return null; // body 里没有游标 → 无法翻页
+      next.body = nb;
+    }
+    return next;
+  }
+
+  function headersToObject(h, out) {
+    out = out || {};
+    if (!h) return out;
+    try {
+      if (typeof win.Headers === "function" && h instanceof win.Headers) {
+        h.forEach(function (v, k) { out[k] = v; });
+        return out;
+      }
+      if (typeof Headers === "function" && h instanceof Headers) {
+        h.forEach(function (v, k) { out[k] = v; });
+        return out;
+      }
+      if (Array.isArray(h)) {
+        h.forEach(function (p) { if (p && p.length === 2) out[p[0]] = p[1]; });
+        return out;
+      }
+      if (isObj(h)) {
+        for (var k in h) if (Object.prototype.hasOwnProperty.call(h, k)) out[k] = String(h[k]);
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  /** 记录一次 fetch 请求的 URL / 方法 / 头 / body / 游标 */
+  function captureFetchRequest(input, init) {
+    var req = { url: "", method: "GET", headers: {}, body: null, cursor: "0" };
+    if (typeof input === "string") req.url = input;
+    else if (input && typeof input.url === "string") {
+      req.url = input.url;
+      if (input.method) req.method = String(input.method).toUpperCase();
+      headersToObject(input.headers, req.headers);
+    }
+    if (init) {
+      if (init.method) req.method = String(init.method).toUpperCase();
+      headersToObject(init.headers, req.headers);
+      if (typeof init.body === "string") req.body = init.body;
+      else if (init.body !== undefined && init.body !== null) {
+        try { req.body = String(init.body); } catch (e) {}
+      }
+    }
+    req.cursor = reqCursor(req.url, req.body);
+    return req;
+  }
+
+  var STRIP_HEADERS = {
+    "content-length": 1, "content-encoding": 1, "transfer-encoding": 1,
+    "cookie": 1, "host": 1, "connection": 1, "origin": 1, "referer": 1,
+    "user-agent": 1, "accept-encoding": 1
+  };
+  /** 复制的请求头里去掉浏览器禁止/由浏览器自动管理的头 */
+  function sanitizeHeaders(headers) {
+    var out = {};
+    if (!isObj(headers)) return out;
+    for (var k in headers) {
+      if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+      var lk = String(k).toLowerCase();
+      if (STRIP_HEADERS[lk] || lk.indexOf("sec-") === 0 || lk.indexOf("proxy-") === 0) continue;
+      out[k] = headers[k];
+    }
+    return out;
+  }
+
+  /** 用原始 fetch 构造新的 Response（让 clone()/arrayBuffer() 等任何读取方式都拿到过滤后的内容） */
+  function buildResponse(orig, text) {
+    try {
+      var R = win.Response || (typeof Response !== "undefined" ? Response : null);
+      var H = win.Headers || (typeof Headers !== "undefined" ? Headers : null);
+      if (R && H && orig.status >= 200 && orig.status <= 599) {
+        var h = new H();
+        try {
+          orig.headers.forEach(function (v, k) {
+            var lk = String(k).toLowerCase();
+            if (lk === "content-length" || lk === "content-encoding" || lk === "transfer-encoding") return;
+            h.set(k, v);
+          });
+        } catch (e) {}
+        var r = new R(text, { status: orig.status, statusText: orig.statusText || "", headers: h });
+        try { Object.defineProperty(r, "url", { value: orig.url || "" }); } catch (e) {}
+        try { Object.defineProperty(r, "redirected", { value: !!orig.redirected }); } catch (e) {}
+        return r;
+      }
+    } catch (e) {}
+    // 兜底：原 body 已被消费时，覆盖实例方法
+    try {
+      orig.text = function () { return Promise.resolve(text); };
+      orig.json = function () { return Promise.resolve(toJSON(text)); };
+    } catch (e) {}
+    return orig;
+  }
+
+  function mayPrefetch(meta, filteredText, removed) {
+    try {
+      var data = toJSON(filteredText);
+      if (!extractCursorInfo(data).hasMore) return false;
+      var list = getListRef(meta, data);
+      var len = list ? list.length : 0;
+      return removed > 0 && (len < MIN_REMAIN + 2 || removed >= 3);
+    } catch (e) { return false; }
+  }
+
+  /** 预取/补页：用原始 fetch 取一页文本，失败返回 null */
+  function fetchPageText(req) {
+    var f = rawFetchRef;
+    if (typeof f !== "function") return Promise.resolve(null);
+    try {
+      var init = { method: req.method || "GET", credentials: "include", headers: sanitizeHeaders(req.headers) };
+      if (init.method !== "GET" && init.method !== "HEAD" && req.body !== null && req.body !== undefined) init.body = req.body;
+      return f.call(win, req.url, init).then(function (r) {
+        if (!r || r.ok === false) return null;
+        return r.text();
+      }).catch(function (e) { return null; });
+    } catch (e) { return Promise.resolve(null); }
+  }
+
+  /** XHR 路径的同步补页请求（同步 XHR，绕过自身 hook） */
+  function syncPageText(req) {
+    if (!rawXhrOpen || !rawXhrSend) return null;
+    try {
+      var X = win.XMLHttpRequest;
+      if (typeof X !== "function") return null;
+      var x = new X();
+      rawXhrOpen.call(x, req.method || "GET", req.url, false);
+      var headers = sanitizeHeaders(req.headers);
+      for (var k in headers) {
+        if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+        try { rawXhrSetHeader.call(x, k, headers[k]); } catch (e) {}
+      }
+      var body = (req.method !== "GET" && req.method !== "HEAD" && req.body !== null && req.body !== undefined) ? req.body : null;
+      rawXhrSend.call(x, body);
+      if (x.status >= 200 && x.status < 300 && typeof x.responseText === "string") return x.responseText;
+    } catch (e) { warn("同步补页请求失败", e); }
+    return null;
+  }
+
+  /** fetch 路径：过滤后剩余不足 MIN_REMAIN 时，向后翻页补齐并合并进当前响应 */
+  async function refillAsync(meta, res, req, rules) {
+    var data = toJSON(res.text);
+    var list = getListRef(meta, data);
+    if (!list || list.length >= MIN_REMAIN) return res;
+    var changed = false;
+    var curReq = req;
+    for (var step = 0; step < MAX_REFILL_ASYNC; step++) {
+      if (list.length >= MIN_REMAIN) break;
+      var nextReq = buildNextRequest(curReq, data);
+      if (!nextReq) break;
+      var text = await fetchPageText(nextReq);
+      if (text === null) break;
+      var pr = await processResponseAsync(meta, text, rules, { stats: false });
+      if (!pr.total) break;
+      var pageData = toJSON(pr.text);
+      var pageList = getListRef(meta, pageData);
+      if (!pageList) break;
+      if (pr.hits && pr.hits.length) addStats(pr.hits);
+      for (var i = 0; i < pageList.length; i++) list.push(pageList[i]);
+      applyCursor(data, pageData);
+      changed = true;
+      curReq = nextReq;
+      if (list.length >= MIN_REMAIN) break;
+      if (!pageList.length && !extractCursorInfo(data).hasMore) break;
+    }
+    if (!changed) return res;
+    return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
+  }
+
+  /** XHR 路径：同步补页（最多 MAX_REFILL_SYNC 页） */
+  function refillSync(meta, res, req, rules) {
+    var data = toJSON(res.text);
+    var list = getListRef(meta, data);
+    if (!list || list.length >= MIN_REMAIN) return res;
+    var changed = false;
+    var curReq = req;
+    for (var step = 0; step < MAX_REFILL_SYNC; step++) {
+      if (list.length >= MIN_REMAIN) break;
+      var nextReq = buildNextRequest(curReq, data);
+      if (!nextReq) break;
+      var text = syncPageText(nextReq);
+      if (text === null) break;
+      var pr = processResponseSync(meta, text, rules, { stats: false });
+      if (!pr.total) break;
+      var pageData = toJSON(pr.text);
+      var pageList = getListRef(meta, pageData);
+      if (!pageList) break;
+      if (pr.hits && pr.hits.length) addStats(pr.hits);
+      for (var i = 0; i < pageList.length; i++) list.push(pageList[i]);
+      applyCursor(data, pageData);
+      changed = true;
+      curReq = nextReq;
+      if (list.length >= MIN_REMAIN) break;
+      if (!pageList.length && !extractCursorInfo(data).hasMore) break;
+    }
+    if (!changed) return res;
+    return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
+  }
+
+  /** 预取：从 firstReq 开始请求并过滤，不足则继续翻页，返回最终合并后的过滤结果 */
+  async function refillPagesAsync(meta, firstReq, rules) {
+    var req = firstReq;
+    var accData = null;
+    var removedTotal = 0, totalTotal = 0, hitsAll = [];
+    for (var step = 0; step < MAX_PREFETCH_PAGES; step++) {
+      var text = await fetchPageText(req);
+      if (text === null) break;
+      var pr = await processResponseAsync(meta, text, rules, { stats: false });
+      if (!pr.total) break;
+      removedTotal += pr.removed;
+      totalTotal += pr.total;
+      if (pr.hits && pr.hits.length) hitsAll = hitsAll.concat(pr.hits);
+      var pageData = toJSON(pr.text);
+      var pageList = getListRef(meta, pageData);
+      if (!pageList) break;
+      if (!accData) {
+        accData = pageData;
+      } else {
+        var accList = getListRef(meta, accData);
+        if (!accList) break;
+        for (var i = 0; i < pageList.length; i++) accList.push(pageList[i]);
+        applyCursor(accData, pageData);
+      }
+      var curList = getListRef(meta, accData);
+      if (curList && curList.length >= MIN_REMAIN) break;
+      var nxt = buildNextRequest(req, accData);
+      if (!nxt || String(nxt.cursor) === String(req.cursor)) break;
+      req = nxt;
+    }
+    if (!accData || totalTotal === 0) return null;
+    return { text: JSON.stringify(accData), removed: removedTotal, total: totalTotal, hits: hitsAll };
+  }
+
+  /** 异步预取下一页并放入缓存；页面真正翻页时按 cursor 直接命中 */
+  function schedulePrefetch(meta, filteredText, req, rules) {
+    try {
+      if (typeof rawFetchRef !== "function") return;
+      var data = toJSON(filteredText);
+      var nextReq = buildNextRequest(req, data);
+      if (!nextReq) return;
+      var key = cacheKeyFor(meta, nextReq.cursor, nextReq);
+      if (Object.prototype.hasOwnProperty.call(nextCache, key) || nextInflight[key]) return;
+      nextInflight[key] = true;
+      refillPagesAsync(meta, nextReq, rules).then(function (entry) {
+        delete nextInflight[key];
+        if (entry && entry.total > 0) cachePut(key, entry);
+      }).catch(function () { delete nextInflight[key]; });
+    } catch (e) {}
+  }
+
   function safeRender(boxId, fn) {
     var box = null;
     try {
@@ -2126,6 +2601,18 @@
       processResponseAsync: processResponseAsync,
       classify: classify,
       scopeMatches: scopeMatches,
+      extractCursorInfo: extractCursorInfo,
+      buildNextRequest: buildNextRequest,
+      replaceCursorInBody: replaceCursorInBody,
+      reqCursor: reqCursor,
+      applyCursor: applyCursor,
+      cacheKeyFor: cacheKeyFor,
+      cacheTake: cacheTake,
+      cachePut: cachePut,
+      stableUrlKey: stableUrlKey,
+      detectAds: detectAds,
+      detectAigc: detectAigc,
+      detectProduct: detectProduct,
       guessGearTypeFromText: guessGearTypeFromText,
       parseQualityFromStorage: parseQualityFromStorage,
       rememberManualQuality: rememberManualQuality,
