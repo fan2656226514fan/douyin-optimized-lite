@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.2.8
+// @version      2.2.9
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -60,6 +60,12 @@
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
  *
+ * v2.2.9：
+ *   - 注入一小段样式：隐藏点击画质后播放器自带的「正在切换到 XXX ...」气泡提示（.gear .semi-tooltip-wrapper）；
+ *     document-start 时 DOM 根节点可能尚未创建，样式改为节点出现后再插入（带重试）。
+ *   - 新增「休息提醒」屏蔽：MutationObserver 监听按文案识别长时间观看后的休息提醒弹层/卡片
+ *     （文案由服务端下发），先点「继续观看/知道了」等按钮让弹层正常关闭，再用 data-dy-rf-rest 样式隐藏兜底。
+ *
  * v2.2.8：
  *   - 移除 v2.2.7 的 DOM 兜底自动跳过（派发合成滚轮事件）：该逻辑在真实页面会误触发并导致
  *     「点了下一个视频自动返回上一个」；直播卡片与 AI 声明视频改回完全依赖接口层过滤。
@@ -113,7 +119,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.2.8"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.2.9"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1490,6 +1496,143 @@
     return filterEnableCache;
   }
 
+  /* ---------------- 样式微调 + 休息提醒屏蔽（v2.2.9） ---------------- */
+  // 1) 点击画质档位后，播放器会在画质按钮上方弹出「正在切换到 超清 4K ...」的气泡（semi-ui Tooltip，
+  //    挂在 .gear 内的 .semi-portal 下）。自动最高画质切档时这个提示会反复闪现，这里直接隐藏该气泡。
+  // 2) 抖音在长时间观看后会弹出「休息提醒」弹层（文案由服务端下发，前端 JS 里没有固定文案），
+  //    这里用 MutationObserver 按文案识别弹层：先点掉「继续观看/知道了」等按钮让 React 正常关闭，
+  //    再给弹层打上 data-dy-rf-rest 属性由下方 CSS 隐藏兜底。
+  var STYLE_TWEAKS_CSS = ".gear .semi-tooltip-wrapper{display:none !important;}" +
+    "[data-dy-rf-rest]{display:none !important;}";
+  var styleTweakRetry = 0;
+  function installStyleTweaks() {
+    try {
+      if (el("dy-rf-style-tweaks")) return;
+      // document-start 时 head/documentElement 可能都还不存在，等节点出现再插入（最多重试 ~6 秒）
+      var parent = doc.head || doc.documentElement;
+      if (!parent) {
+        if (styleTweakRetry++ < 200) setTimeout(installStyleTweaks, 30);
+        return;
+      }
+      var style = doc.createElement("style");
+      style.id = "dy-rf-style-tweaks";
+      style.textContent = STYLE_TWEAKS_CSS;
+      parent.appendChild(style);
+    } catch (e) {
+      if (styleTweakRetry++ < 200) setTimeout(installStyleTweaks, 50);
+    }
+  }
+
+  // 弱文案：只在弹层/浮层里才认，单独出现不算（避免误伤评论、视频文案里的「休息一下」）
+  var REST_OVERLAY_TEXT_RE = /休息一下|休息一会|休息片刻|歇一歇|歇一会|注意休息|该休息|保护眼睛|眺望远处|放松眼睛|眼睛休息|看太久了|看了太久|放下手机|健康用眼|防沉迷|时间锁|早点休息|夜间休息/;
+  // 强文案：出现即认为是休息提醒（普通 DOM 也算，例如推荐流里插入的提醒卡片）
+  var REST_STRONG_TEXT_RE = /休息提醒|健康用眼|护眼提醒|用眼过度|久坐提醒|已连续(观看|浏览)|连续(观看|浏览).{0,10}(分钟|小时)|观看(时间|时长)过长|浏览(时间|时长)过长/;
+  var REST_OVERLAY_CLASS_RE = /modal|dialog|popup|popover|overlay|mask|portal|toast|notice|guide|drawer|layer/i;
+  var REST_DISMISS_BTN_RE = /^(继续观看|继续浏览|继续使用|继续|我知道了|知道了|好的|关闭|忽略|不再提醒|稍后再说)$/;
+  var REST_OVERLAY_SEL = '[role="dialog"],[role="alertdialog"],[aria-modal="true"],' +
+    '[class*="modal" i],[class*="dialog" i],[class*="popup" i],[class*="overlay" i],[class*="mask" i],' +
+    '[class*="portal" i],[class*="toast" i],[class*="notice" i],[class*="guide" i]';
+  function isRestReminderText(text, overlay) {
+    if (typeof text !== "string") return false;
+    var t = text.replace(/\s+/g, " ").trim();
+    if (!t || t.length > 600) return false;
+    if (REST_STRONG_TEXT_RE.test(t)) return true;
+    return !!overlay && REST_OVERLAY_TEXT_RE.test(t);
+  }
+  function restIsOwnNode(node) {
+    try {
+      if (!node || node.nodeType !== 1) return true;
+      if ((node.id || "").indexOf("dy-rf") === 0) return true;
+      if (node.closest && node.closest("#dy-rf-mask,#dy-rf-toast,#dy-rf-panel")) return true;
+    } catch (e) {}
+    return false;
+  }
+  function restIsOverlayLike(node) {
+    try {
+      var tag = node.tagName;
+      if (tag === "HTML" || tag === "BODY" || tag === "VIDEO" || tag === "SCRIPT" || tag === "STYLE") return false;
+      var role = node.getAttribute("role") || "";
+      if (role === "dialog" || role === "alertdialog" || node.getAttribute("aria-modal") === "true") return true;
+      var cls = typeof node.className === "string" ? node.className : "";
+      if (REST_OVERLAY_CLASS_RE.test(cls)) return true;
+      var cs = win.getComputedStyle(node);
+      if (cs && cs.position === "fixed") return true;
+    } catch (e) {}
+    return false;
+  }
+  function restTryDismiss(node) {
+    var btns;
+    try { btns = node.querySelectorAll('button,[role="button"],a'); } catch (e) { return false; }
+    for (var i = 0; i < btns.length && i < 20; i++) {
+      var b = btns[i];
+      var t = (b.textContent || "").replace(/\s+/g, "");
+      if (!REST_DISMISS_BTN_RE.test(t)) continue;
+      try { if (b.getClientRects().length === 0) continue; } catch (e) {}
+      try { b.click(); log("休息提醒：已点击「" + t + "」关闭"); return true; } catch (e) {}
+    }
+    return false;
+  }
+  function restBlockNode(node, overlay) {
+    if (restIsOwnNode(node)) return false;
+    if (node.hasAttribute && node.hasAttribute("data-dy-rf-rest")) return false;
+    try { if (node.querySelector && node.querySelector("video")) return false; } catch (e) {}
+    var text = (node.textContent || "").replace(/\s+/g, " ").trim();
+    if (!overlay) {
+      // 非弹层（如信息流卡片）：只认强文案，且要求节点很小，避免误伤整块容器
+      if (!text || text.length > 120 || !REST_STRONG_TEXT_RE.test(text)) return false;
+      try { if (node.querySelectorAll("*").length > 40) return false; } catch (e) {}
+    } else if (!isRestReminderText(text, true)) {
+      return false;
+    }
+    try { restTryDismiss(node); } catch (e) {}
+    try { node.setAttribute("data-dy-rf-rest", "1"); } catch (e) {}
+    log("已屏蔽休息提醒（" + text.slice(0, 40) + "）");
+    return true;
+  }
+  function restGuardScan() {
+    try {
+      if (!doc.body) return;
+      var list = [];
+      try { list = [].slice.call(doc.querySelectorAll(REST_OVERLAY_SEL)); } catch (e) { list = []; }
+      var kids = doc.body.children || [];
+      for (var k = 0; k < kids.length; k++) { if (list.indexOf(kids[k]) < 0) list.push(kids[k]); }
+      for (var i = 0; i < list.length; i++) {
+        var node = list[i];
+        if (!node || node.nodeType !== 1) continue;
+        var handled = false;
+        try { handled = !!(node.closest && node.closest("[data-dy-rf-rest]")); } catch (e) {}
+        if (handled) continue;
+        if (!restIsOverlayLike(node)) continue;
+        restBlockNode(node, true);
+      }
+    } catch (e) {}
+  }
+  var restGuardInstalled = false;
+  var restGuardTimer = null;
+  function restGuardSchedule() {
+    if (restGuardTimer) return;
+    restGuardTimer = setTimeout(function () { restGuardTimer = null; restGuardScan(); }, 150);
+  }
+  function installRestGuard() {
+    try {
+      if (restGuardInstalled) return;
+      var MO = win.MutationObserver || win.WebKitMutationObserver;
+      if (typeof MO !== "function") return;
+      var root = doc.documentElement;
+      if (!root) { setTimeout(installRestGuard, 30); return; }
+      var ob = new MO(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var m = muts[i];
+          if (m.type === "childList" && m.addedNodes && m.addedNodes.length) { restGuardSchedule(); return; }
+        }
+      });
+      ob.observe(root, { childList: true, subtree: true });
+      restGuardInstalled = true;
+      restGuardSchedule();
+      try { doc.addEventListener("DOMContentLoaded", restGuardSchedule, { once: true }); } catch (e) {}
+    } catch (e) {}
+  }
+
   /* ---------------- fetch hook ---------------- */
 
   var rawFetchRef = null;
@@ -2739,6 +2882,8 @@
         }
       } catch (e) {}
       initQuality();
+      installStyleTweaks();
+      installRestGuard();
       installFetchHook();
       installXHRHook();
       GM_registerMenuCommand("抖音优化：设置（画质 / 过滤规则）", function () { openPanel(); });
@@ -2864,6 +3009,8 @@
       resetAutoQualityState: resetAutoQualityState,
       isQualityAutoEnabled: isQualityAutoEnabled,
       isAigcDeclarationText: isAigcDeclarationText,
+      isRestReminderText: isRestReminderText,
+      restGuardScan: restGuardScan,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,
       syncRulesNow: syncRulesNow,

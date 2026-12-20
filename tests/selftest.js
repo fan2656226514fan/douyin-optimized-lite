@@ -420,4 +420,13 @@ async function runV2Tests() {
   ok("module/feed（type 3）item.cell_room 合并后也能识别直播", modRes.removed === 1);
   ok("isAigcDeclarationText 判定", API.isAigcDeclarationText("作者声明：内容由 AI 生成") === true && API.isAigcDeclarationText("作品含AI生成内容暂不可下载") === true && API.isAigcDeclarationText("作者声明：个人观点，仅供参考") === false);
 
+  // ---- v2.2.9：休息提醒文案判定 ----
+  const R = API.isRestReminderText;
+  ok("isRestReminderText：强文案（休息提醒）任意 DOM 都算", R("休息提醒", false) === true && R("休息提醒：您已连续观看 60 分钟", false) === true);
+  ok("isRestReminderText：已连续观看 N 分钟算强文案", R("您已连续观看 45 分钟啦", false) === true && R("已连续浏览2小时", false) === true);
+  ok("isRestReminderText：弱文案只在弹层里算", R("累了就休息一下吧", false) === false && R("累了就休息一下吧", true) === true && R("注意休息，保护眼睛", true) === true);
+  ok("isRestReminderText：普通视频文案/声明不误伤", R("作者声明：内容由 AI 生成", true) === false && R("今天去公园玩了", true) === false && R("", true) === false && R(null, true) === false);
+  ok("isRestReminderText：超长文本（整页容器）不算", R("休息提醒" + "x".repeat(700), true) === false);
+  ok("restGuardScan 在无 body 环境下安全返回", (() => { try { API.restGuardScan(); return true; } catch (e) { return false; } })());
+
 }
