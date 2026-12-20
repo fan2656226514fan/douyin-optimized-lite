@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.0
+// @version      2.3.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,9 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.1：
+ *   - 全屏 + 清屏时一并隐藏与播放器同级的浮层（视频详情页左上角返回按钮 / 首页左上角搜索胶囊等），只留视频和弹幕。
  *
  * v2.3.0：
  *   - 全屏 + 清屏（J）时隐藏底部控制条等全部界面（进度/时间/章节/弹幕输入框/连播/清屏/清晰度/倍速/图标、视频信息层），
@@ -123,7 +126,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.1"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1527,6 +1530,10 @@
       css += p + ".xg-video-container{width:100vw !important;height:100vh !important;top:0 !important;left:0 !important;right:0 !important;bottom:0 !important;}";
       css += p + ".xg-video-container video{width:100% !important;height:100% !important;left:0 !important;top:0 !important;object-fit:contain !important;}";
     }
+    // v2.3.1：全屏清屏时隐藏与播放器同级的浮层（左上角返回/搜索按钮 .HlVWgVN0 等）：
+    // 与 .basePlayerContainer 同父级的其它元素一律隐藏，只留播放器本身（弹幕层在播放器内部，不受影响）。
+    css += ":has(> .basePlayerContainer.immersive-player-switch-on.xgplayer-is-fullscreen) > :not(.basePlayerContainer)," +
+      ":fullscreen :has(> .basePlayerContainer.immersive-player-switch-on) > :not(.basePlayerContainer){display:none !important;}";
     return css;
   })();
   var styleTweakRetry = 0;
