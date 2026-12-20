@@ -100,6 +100,10 @@ node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存
 
 ## 版本
 
+**2.0.1**：
+- 脚本头新增 `@updateURL` / `@downloadURL`，指向本仓库 `main` 分支的脚本原始文件；篡改猴之后按版本号自动检查更新
+- 已安装的旧版（1.0.0）需手动更新一次到带更新地址的版本
+
 **2.0.0** 重构版：
 - 修复自定义函数规则（`ruleName: "custom"` 永不命中、`function(data){}` 写法编译失败、`transformAwemeInfo()` 调用报错）
 - 补全 `isAds` / `isProduct` / `isLive` / `isAigc` 的结构化字段判定（挂车 `anchor_info`、`commerce_info`、`promotions`、`aweme_type=101` 等）

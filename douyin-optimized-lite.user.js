@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（记住选择画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.0.0
+// @version      2.0.1
+// @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
+// @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
 // @description  从「抖音优化」重构：仅保留【记住选择画质】与【自定义视频过滤器】，其余功能全部剔除。零外部依赖，规则格式与原版兼容。
 // @license      GPL-3.0-only
@@ -77,7 +79,7 @@
     stats: "dy-refactor-filter-stats"
   }
 
-  var SCRIPT_VERSION = "2.0.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.0.1"; // 面板标题版本号：发版时同步更新
   var unlockQuality = false; // v1.0.17：解锁更高画质开关;
 
   var QUALITY_SESSION_KEY = "MANUAL_SWITCH";
