@@ -404,4 +404,19 @@ async function runV2Tests() {
   const failRes = await API.syncRulesNow(false);
   ok("远程拉取失败返回 null 且不破坏本地规则", failRes === null && store["dy-video-filter-rule"][0].uuid === "r1");
   win.fetch = origFetch;
+
+  // 高画质（4K/2K）卡加载自动降级
+  ok("nextFallbackGear: 4K/2K → 1080P", API.nextFallbackGear(-2) === 1 && API.nextFallbackGear(-1) === 1);
+  ok("nextFallbackGear: 1080P 及以下不降级", API.nextFallbackGear(1) === null && API.nextFallbackGear(0) === null && API.nextFallbackGear(null) === null);
+  ok("shouldDegradeQuality: 4K 卡住 8 秒 → 降级", API.shouldDegradeQuality(-2, { playing: true, healthy: false }, 8000) === true);
+  ok("shouldDegradeQuality: 4K 卡住 5 秒未到阈值 → 不降级", API.shouldDegradeQuality(-2, { playing: true, healthy: false }, 5000) === false);
+  ok("shouldDegradeQuality: 视频健康播放 → 不降级", API.shouldDegradeQuality(-2, { playing: true, healthy: true }, 9000) === false);
+  ok("shouldDegradeQuality: 1080P 卡住 → 不降级", API.shouldDegradeQuality(1, { playing: true, healthy: false }, 9000) === false);
+  ok("shouldDegradeQuality: 暂停状态不计卡顿", API.shouldDegradeQuality(-2, { playing: false, healthy: false }, 9000) === false);
+  store["dy-refactor-quality-mode"] = "force";
+  store["dy-refactor-quality-forced"] = -2;
+  ok("resolveEffectiveGearType: 未降级时保持强制 4K", API.resolveEffectiveGearType() === -2);
+  API.resetQualityFallback();
+  delete store["dy-refactor-quality-mode"];
+  delete store["dy-refactor-quality-forced"];
 }
