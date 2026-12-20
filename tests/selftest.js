@@ -419,4 +419,26 @@ async function runV2Tests() {
   API.resetQualityFallback();
   delete store["dy-refactor-quality-mode"];
   delete store["dy-refactor-quality-forced"];
+
+  // 自动最高画质（v2.2.0）
+  console.log("\n== v2.2.0 自动最高画质 ==");
+  ok("pickHighestGear: 普通视频最高 1080P", API.pickHighestGear(["高清 1080P", "高清 720P", "标清 540P", "智能"]) === 1);
+  ok("pickHighestGear: 有 4K 流 → 超清 4K", API.pickHighestGear(["超清 4K", "超清 2K", "高清 1080P", "高清 720P", "标清 540P", "智能"]) === -2);
+  ok("pickHighestGear: 有 2K 流 → 超清 2K", API.pickHighestGear(["超清 2K", "高清 1080P", "高清 720P", "智能"]) === -1);
+  ok("pickHighestGear: 只有智能 → null", API.pickHighestGear(["智能"]) === null);
+  ok("pickHighestGear: 跳过登录专享档位", API.pickHighestGear(["超清 4K登录即享", "高清 1080P", "智能"]) === 1);
+  ok("pickHighestGear: 极速不算高画质", API.pickHighestGear(["极速", "智能"]) === null);
+  ok("pickFallbackGear: 4K 卡住 → 1080P", API.pickFallbackGear(["超清 4K", "超清 2K", "高清 1080P", "高清 720P", "标清 540P", "智能"], -2) === 1);
+  ok("pickFallbackGear: 没有 1080P → 低一档 720P", API.pickFallbackGear(["超清 4K", "高清 720P", "标清 540P", "智能"], -2) === 2);
+  ok("pickFallbackGear: 2K 卡住 → 1080P", API.pickFallbackGear(["超清 2K", "高清 1080P", "智能"], -1) === 1);
+  ok("pickFallbackGear: 只有智能 → null", API.pickFallbackGear(["智能"], -2) === null);
+  ok("findGearLabel: 按档位找菜单标签", API.findGearLabel(["超清 4K", "高清 1080P", "智能"], 1) === "高清 1080P");
+  ok("findGearLabel: 跳过登录专享项", API.findGearLabel(["超清 4K登录即享", "智能"], -2) === null);
+  store["dy-refactor-quality-mode"] = "auto";
+  ok("isAutoQualityMode: auto 模式为 true", API.isAutoQualityMode() === true);
+  ok("auto 模式不写 MANUAL_SWITCH（不做存储路径）", API.resolveEffectiveGearType() === null);
+  ok("isAutoClickNoise: 非自动点击时为 false", API.isAutoClickNoise() === false);
+  store["dy-refactor-quality-mode"] = "force";
+  ok("isAutoQualityMode: force 模式为 false", API.isAutoQualityMode() === false);
+  delete store["dy-refactor-quality-mode"];
 }
