@@ -71,6 +71,8 @@
 - POST 接口在 body 里替换游标，避免拿到空页
 - 过滤结果按 URL 缓存（LRU 最多 3 个），抖音请求同一 URL 时直接命中
 - 用原始 fetch 发请求（绕过自身 hook），避免死循环
+- 限制：推荐页 `/aweme/v1/web/tab/feed/` 以 `refresh_index` 翻页且查询参数带 `a_bogus` 签名，改参数重放会被服务端 404 拒绝；该接口只做过滤，补页/预取自动跳过，不会发出无效请求
+- 限制：推荐页首次进入的视频由页面 SSR（`__pace_f` / `RENDER_DATA`）内嵌，不经 XHR/fetch，无法拦截；用户真实滚动后的翻页（`/aweme/v1/web/tab/feed/`）才会被过滤
 
 ### 性能
 
@@ -92,7 +94,7 @@
 ## 开发与测试
 
 ```bash
-node tests/selftest.js   # 120 项断言：字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键
+node tests/selftest.js   # 124 项断言：字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键
 node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存、responseType=json、统计
 ```
 
@@ -105,7 +107,8 @@ node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存
 - XHR hook 在 `send()` 时即改写实例 getter，支持同步 XHR 与 `responseType="json"`
 - 过滤后自动补页 + 按游标归一化缓存的异步预取（修复 POST body 游标正则转义丢失、缓存键被 `a_bogus` 打穿的问题）
 - 分类补充 `channel/feed`、`search/stream` 等接口；响应结构解析更容错
-- 自测从 88 项扩到 120 项，并新增 hook 集成测试 15 项
+- 自测从 88 项扩到 124 项，并新增 hook 集成测试 15 项
+- 实测修复：`commerce_info` 全为 null 的空壳、`anchor_info.type=13017` 游戏锚点不再被误判为 `isProduct`
 
 **1.0.0** 综合版：画质记忆 + 解锁更高画质 + 自定义视频过滤器（21 条规则）+ 屏蔽统计 + 预加载下一条。
 

@@ -310,6 +310,8 @@ async function runV2Tests() {
   ok("isProduct: anchor_info.type=2", API.parseAwemeInfo({ anchor_info: { type: 2 } }).isProduct === true);
   ok("isProduct: anchor_info.extra 含 product_id", API.parseAwemeInfo({ anchor_info: { type: 1, extra: JSON.stringify({ product_id: "123" }) } }).isProduct === true);
   ok("isProduct: commerce_info", API.parseAwemeInfo({ commerce_info: { a: 1 } }).isProduct === true);
+  ok("isProduct: commerce_info 全空壳不算(真实接口形态)", API.parseAwemeInfo({ commerce_info: { ad_auth_status: null, with_comment_filter_words: null, avoid_global_pendant: null, ad_auth_target_type: null } }).isProduct === false);
+  ok("isProduct: anchor 游戏锚点 type=13017 不误杀", API.parseAwemeInfo({ anchor_info: { type: 13017, title: "和平精英", title_tag: "游戏" } }).isProduct === false);
   ok("isProduct: promotions 数组", API.parseAwemeInfo({ promotions: [{ x: 1 }] }).isProduct === true);
   ok("普通视频不是 isProduct", API.parseAwemeInfo({ desc: "美食", anchor_info: { type: 1, extra: "{}" } }).isProduct === false);
   ok("isAds: ad_info.ad_id", API.parseAwemeInfo({ ad_info: { ad_id: 1 } }).isAds === true);
@@ -355,4 +357,10 @@ async function runV2Tests() {
   const hitAs = await API.checkRulesAsync([asyncExpr], infoBad, "xhr-tab");
   ok("async 函数表达式规则生效", !!hitAs && hitAs.uuid === "ras", hitAs);
   ok("async 函数表达式同步路径返回 null", API.checkRulesSync([asyncExpr], infoBad, "xhr-tab") === null);
+
+  // 推荐页 tab/feed：响应无游标字段（用 refresh_index 翻页），buildNextRequest 返回 null，不发出无效补页请求
+  ok("tab/feed 无游标响应不构造下一页请求", API.buildNextRequest({ url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=4&a_bogus=x&msToken=y", method: "GET", headers: {} }, { aweme_list: [{}], has_more: 1, status_code: 0 }) === null);
+  const kr1 = API.cacheKeyFor({ scope: "xhr-tab" }, 0, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=1&a_bogus=AAA&msToken=x" });
+  const kr2 = API.cacheKeyFor({ scope: "xhr-tab" }, 0, { url: "https://www.douyin.com/aweme/v1/web/tab/feed/?refresh_index=2&a_bogus=BBB&msToken=y" });
+  ok("tab/feed 不同 refresh_index 缓存键不同", kr1 !== kr2);
 }

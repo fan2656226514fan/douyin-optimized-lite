@@ -523,13 +523,28 @@
     return false;
   }
 
+  /** 对象/数组里是否存在非空值（抖音很多字段恒为空壳对象，如 commerce_info 全为 null） */
+  function hasMeaningfulValue(v) {
+    if (v === null || v === undefined || v === false || v === "") return false;
+    if (Array.isArray(v)) {
+      for (var i = 0; i < v.length; i++) { if (hasMeaningfulValue(v[i])) return true; }
+      return false;
+    }
+    if (isObj(v)) {
+      for (var k in v) {
+        if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+        if (hasMeaningfulValue(v[k])) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
   function detectProduct(aweme, product) {
     if (isObj(product) && (product.product_id || product.id || product.title)) return true;
-    if (isObj(aweme.commerce_info) && Object.keys(aweme.commerce_info).length > 0) return true;
-    var proms = aweme.promotions;
-    if (Array.isArray(proms) && proms.length > 0) return true;
-    if (isObj(proms) && !Array.isArray(proms) && Object.keys(proms).length > 0) return true;
-    if (isObj(aweme.cart_info) && Object.keys(aweme.cart_info).length > 0) return true;
+    if (hasMeaningfulValue(aweme.commerce_info)) return true;
+    if (hasMeaningfulValue(aweme.promotions)) return true;
+    if (hasMeaningfulValue(aweme.cart_info)) return true;
     var anchor = aweme.anchor_info;
     if (isObj(anchor)) {
       if (anchor.product_id || anchor.promotion_id) return true;
@@ -537,7 +552,7 @@
       if (typeof extra === "string") { try { extra = JSON.parse(extra); } catch (e) {} }
       var ex = typeof extra === "string" ? extra : JSON.stringify(extra || "");
       if (/"(product_id|product_info|promotion_id|shop_id|mall_id|commerce_info|ec_product|shopping_)"/.test(ex)) return true;
-      // 抖音 anchor_info.type=2 为商品/购物车锚点
+      // 抖音 anchor_info.type=2 为商品/购物车锚点；type=13017 是游戏锚点，不命中
       if (Number(anchor.type) === 2) return true;
     }
     return false;
