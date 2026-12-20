@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.2.9
+// @version      2.3.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.0：
+ *   - 全屏 + 清屏（J）时隐藏底部控制条等全部界面（进度/时间/章节/弹幕输入框/连播/清屏/清晰度/倍速/图标、视频信息层），
+ *     视频铺满整个窗口（contain 保持比例适配屏幕尺寸），只保留弹幕层；再按 J 取消清屏或 Esc 退出全屏即恢复。
  *
  * v2.2.9：
  *   - 注入一小段样式：隐藏点击画质后播放器自带的「正在切换到 XXX ...」气泡提示（.gear .semi-tooltip-wrapper）；
@@ -119,7 +123,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.2.9"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.0"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1502,8 +1506,29 @@
   // 2) 抖音在长时间观看后会弹出「休息提醒」弹层（文案由服务端下发，前端 JS 里没有固定文案），
   //    这里用 MutationObserver 按文案识别弹层：先点掉「继续观看/知道了」等按钮让 React 正常关闭，
   //    再给弹层打上 data-dy-rf-rest 属性由下方 CSS 隐藏兜底。
-  var STYLE_TWEAKS_CSS = ".gear .semi-tooltip-wrapper{display:none !important;}" +
-    "[data-dy-rf-rest]{display:none !important;}";
+  // 全屏 + 清屏（v2.3.0）：「清屏」由播放器给 .basePlayerContainer 加上 immersive-player-switch-on
+  // 一类 class 实现，但只隐藏了视频信息/右侧互动区，底部控制条（进度、时间、章节、弹幕输入框、
+  // 连播/清屏/清晰度/倍速等）仍在。这里在「全屏且清屏」时把控制条等界面全部隐藏、视频铺满窗口
+  // （object-fit: contain 保持比例适配屏幕尺寸），并保留弹幕层 .danmu 不动。
+  // 只在全屏时生效（窗口模式仍可点底部按钮）；按 J 取消清屏 / Esc 退出全屏即可恢复。
+  var FS_CLEAR_PREFIXES = [
+    ".basePlayerContainer.xgplayer-is-fullscreen.immersive-player-switch-on ", // 播放器自身的全屏状态类
+    ":fullscreen .basePlayerContainer.immersive-player-switch-on " // 原生全屏元素（.slidelist）内的播放器
+  ];
+  var STYLE_TWEAKS_CSS = (function () {
+    var css = ".gear .semi-tooltip-wrapper{display:none !important;}" +
+      "[data-dy-rf-rest]{display:none !important;}";
+    for (var i = 0; i < FS_CLEAR_PREFIXES.length; i++) {
+      var p = FS_CLEAR_PREFIXES[i];
+      // 隐藏底部控制条、视频信息层、提示/错误浮层（弹幕层 .danmu 不在此列，保持显示）
+      css += p + ".xgplayer-controls," + p + ".player-position-box-bottom," +
+        p + ".xgplayer-prompt," + p + ".xgplayer-tips," + p + ".xgplayer-error{display:none !important;}";
+      // 视频容器铺满整个窗口（原先底部给控制条留了约 47px，现在不再留）
+      css += p + ".xg-video-container{width:100vw !important;height:100vh !important;top:0 !important;left:0 !important;right:0 !important;bottom:0 !important;}";
+      css += p + ".xg-video-container video{width:100% !important;height:100% !important;left:0 !important;top:0 !important;object-fit:contain !important;}";
+    }
+    return css;
+  })();
   var styleTweakRetry = 0;
   function installStyleTweaks() {
     try {
@@ -3010,6 +3035,7 @@
       isQualityAutoEnabled: isQualityAutoEnabled,
       isAigcDeclarationText: isAigcDeclarationText,
       isRestReminderText: isRestReminderText,
+      STYLE_TWEAKS_CSS: STYLE_TWEAKS_CSS,
       restGuardScan: restGuardScan,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,

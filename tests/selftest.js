@@ -429,4 +429,11 @@ async function runV2Tests() {
   ok("isRestReminderText：超长文本（整页容器）不算", R("休息提醒" + "x".repeat(700), true) === false);
   ok("restGuardScan 在无 body 环境下安全返回", (() => { try { API.restGuardScan(); return true; } catch (e) { return false; } })());
 
+  // ---- v2.3.0：全屏 + 清屏样式 ----
+  const CSS = String(API.STYLE_TWEAKS_CSS || "");
+  ok("清屏样式：同时覆盖播放器全屏类与原生 :fullscreen 两种场景", CSS.includes(".basePlayerContainer.xgplayer-is-fullscreen.immersive-player-switch-on .xgplayer-controls") && CSS.includes(":fullscreen .basePlayerContainer.immersive-player-switch-on .xgplayer-controls"));
+  ok("清屏样式：全屏清屏时隐藏底部控制条与视频信息层", /immersive-player-switch-on \.xgplayer-controls,[^{]*\{display:none !important;\}/.test(CSS) && CSS.includes(".player-position-box-bottom"));
+  ok("清屏样式：视频容器铺满窗口、video contain 适配屏幕", CSS.includes(".xg-video-container{width:100vw !important;height:100vh !important;") && CSS.includes(".xg-video-container video{width:100% !important;height:100% !important;") && CSS.includes("object-fit:contain !important"));
+  ok("清屏样式：不隐藏弹幕层 .danmu", !/\.danmu[^-a-zA-Z]/.test(CSS));
+
 }
