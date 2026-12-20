@@ -227,7 +227,7 @@
       "ruleName": "isAigc",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "接口结构化字段：is_aigc_media / is_aigc / 非空 aigc_info / aigc_type>0（含 video 内）任一命中"
+      "remarks": "接口结构化字段：is_aigc_media / is_aigc / 非空 aigc_info / aigc_type>0（含 video 内）/ video_control.download_info.fail_info.reason=aigc_forbidden / fail_info.msg 或 risk_infos.content 含「内容由 AI 生成」声明，任一命中"
     },
     "dynamicData": []
   },
@@ -244,11 +244,12 @@
         "textExtra",
         "videoTag",
         "mixInfoName",
-        "seriesName"
+        "seriesName",
+        "riskInfoContent"
       ],
-      "ruleValue": "作者声明[：:][ ]*内容由[ ]*AI[ ]*生成|内容由[ ]?AI[ ]?生成|AI生成|AI创作|AI制作|AIGC|疑似AI|人工智能生成|AI配音|AI绘画|AI换脸|数字人|虚拟主播|AI教程",
+      "ruleValue": "作者声明[：:][ ]*内容由[ ]*AI[ ]*生成|内容由[ ]*AI[ ]*生成|AI[ ]*生成|AI[ ]*创作|AI[ ]*制作|AIGC|疑似AI|人工智能生成|AI[ ]*配音|AI[ ]*绘画|AI[ ]*换脸|数字人|虚拟主播|AI[ ]*教程",
       "isFunctionHandler": false,
-      "remarks": "AIGC 声明横幅（作者声明：内容由 AI 生成）、AI 生成类话题/标签及 AI配音/数字人 等标记命中即过滤"
+      "remarks": "AIGC 声明横幅（作者声明：内容由 AI 生成，含 risk_infos.content 字段）、AI 生成类话题/标签及 AI配音/数字人 等标记命中即过滤（兼容「AI 生成」带空格写法）"
     },
     "dynamicData": []
   },

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.2.6
+// @version      2.2.7
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -60,6 +60,12 @@
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
  *
+ * v2.2.7：
+ *   - AIGC 判定增强：新增 video_control.download_info.fail_info（reason=aigc_forbidden / msg 含「AI生成」）
+ *     与 risk_infos.content 的「内容由 AI 生成」作者声明识别；关键词规则补充 riskInfoContent 字段与带空格写法。
+ *   - 直播判定增强：cell_room 支持字符串形式、aweme_type 兼容字符串 101，模块/搜索接口同样合并 cell_room；
+ *     另加 DOM 兜底：残留直播卡片自动跳过，带「内容由 AI 生成」声明的当前视频自动滚到下一条。
+ *
  * v2.2.6：
  *   - 画质页新增「自动最高画质」开关：可切换为「不执行」（关闭后脚本不自动切换画质，
  *     完全交给播放器自己决定；设置持久保存，默认开启）。
@@ -104,7 +110,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.2.6"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.2.7"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -676,6 +682,35 @@
     return false;
   }
 
+  /** 取 risk_infos 里的作者声明文本（兼容 content 为字符串或对象） */
+  function riskInfoContentOf(aweme) {
+    var risk = aweme && aweme.risk_infos;
+    if (!isObj(risk)) return "";
+    if (typeof risk.content === "string") return risk.content;
+    if (isObj(risk.content)) {
+      var t = risk.content.text || risk.content.content || risk.content.title || "";
+      return typeof t === "string" ? t : "";
+    }
+    return "";
+  }
+
+  /** 是否为「内容由 AI 生成」类声明/提示文本（只用于声明字段，避免误伤普通视频） */
+  function isAigcDeclarationText(text) {
+    if (typeof text !== "string" || !text) return false;
+    return /内容由\s*AI\s*生成|由\s*AI\s*生成|AI\s*生成内容|含\s*AI\s*生成|人工智能生成|AIGC/i.test(text);
+  }
+
+  /** 下载受限信息：新版接口把「作品含AI生成内容」写在 video_control.download_info.fail_info 里 */
+  function aigcFailInfoOf(aweme) {
+    if (!isObj(aweme)) return null;
+    var vc = aweme.video_control;
+    if (isObj(vc) && isObj(vc.download_info) && isObj(vc.download_info.fail_info)) return vc.download_info.fail_info;
+    if (isObj(aweme.download_info) && isObj(aweme.download_info.fail_info)) return aweme.download_info.fail_info;
+    var v = aweme.video;
+    if (isObj(v) && isObj(v.download_info) && isObj(v.download_info.fail_info)) return v.download_info.fail_info;
+    return null;
+  }
+
   function detectAigc(aweme) {
     if (aweme.is_aigc_media === true || aweme.is_aigc_media === 1) return true;
     if (aweme.is_aigc === true || aweme.is_aigc === 1) return true;
@@ -683,6 +718,14 @@
     if (aweme.aigc_type && Number(aweme.aigc_type) > 0) return true;
     var v = aweme.video;
     if (isObj(v) && (v.is_aigc === true || Number(v.aigc_type) > 0)) return true;
+    // 作者声明「内容由 AI 生成」（risk_infos.content）
+    if (isAigcDeclarationText(riskInfoContentOf(aweme))) return true;
+    // 下载受限提示：reason=aigc_forbidden 或 msg「作品含AI生成内容暂不可下载」
+    var fi = aigcFailInfoOf(aweme);
+    if (fi) {
+      if (String(fi.reason || "") === "aigc_forbidden") return true;
+      if (isAigcDeclarationText(String(fi.msg || ""))) return true;
+    }
     return false;
   }
 
@@ -762,12 +805,15 @@
 
     d.isAds = detectAds(aweme);
 
-    // 直播间卡片：cell_room 结构，或 aweme_type=101 的直播条目
+    // 直播间卡片：cell_room 结构（对象或 JSON 字符串），或 aweme_type=101 的直播条目
     var liveRaw = null;
-    if (isObj(aweme.cell_room)) {
+    var cellRoom = aweme.cell_room;
+    if (typeof cellRoom === "string") cellRoom = toJSON(cellRoom);
+    if (isObj(cellRoom)) {
       d.isLive = true;
-      liveRaw = typeof aweme.cell_room.rawdata === "string" ? toJSON(aweme.cell_room.rawdata) : aweme.cell_room.rawdata;
-    } else if (aweme.aweme_type === 101 || aweme.live_reason || isObj(aweme.live_info)) {
+      liveRaw = typeof cellRoom.rawdata === "string" ? toJSON(cellRoom.rawdata) : cellRoom.rawdata;
+      if (!isObj(liveRaw)) liveRaw = cellRoom;
+    } else if (Number(aweme.aweme_type) === 101 || aweme.live_reason || isObj(aweme.live_info) || isObj(aweme.cell_room_info)) {
       d.isLive = true;
       liveRaw = aweme.rawdata ? (typeof aweme.rawdata === "string" ? toJSON(aweme.rawdata) : aweme.rawdata) : null;
     }
@@ -807,9 +853,9 @@
     if (Array.isArray(playUrl.url_list) && playUrl.url_list.length) d.musicUrl = playUrl.url_list[0];
     d.musicBackUrlList = arr(playUrl.url_list).slice(1).filter(function (u) { return typeof u === "string"; });
 
-    // 风险提示
-    var risk = aweme.risk_infos;
-    d.riskInfoContent = risk && typeof risk.content === "string" && risk.content.trim() !== "" ? risk.content : undefined;
+    // 风险提示 / 作者声明
+    var riskContent = riskInfoContentOf(aweme);
+    d.riskInfoContent = riskContent && riskContent.trim() !== "" ? riskContent : undefined;
 
     // 短剧 / 系列信息
     var series = aweme.series_info;
@@ -1313,10 +1359,16 @@
     }
     if (meta.type === 3) {
       var raw = item.aweme;
-      if (typeof raw === "string") return toJSON(raw) || {};
-      return isObj(raw) ? raw : item;
+      if (typeof raw === "string") raw = toJSON(raw);
+      var a3 = isObj(raw) ? raw : item;
+      if (isObj(a3) && a3 !== item && isObj(item.cell_room) && !isObj(a3.cell_room)) a3.cell_room = item.cell_room;
+      return isObj(a3) ? a3 : {};
     }
-    if (meta.type === 4) return item.aweme_info || item.aweme || {};
+    if (meta.type === 4) {
+      var a4 = item.aweme_info || item.aweme || {};
+      if (isObj(a4) && isObj(item.cell_room) && !isObj(a4.cell_room)) a4.cell_room = item.cell_room;
+      return isObj(a4) ? a4 : {};
+    }
     return {};
   }
 
@@ -2669,6 +2721,81 @@
     reader.readAsText(file, "utf-8");
   }
 
+  /* ---------------- DOM 兜底守卫（v2.2.7） ----------------
+   * 接口层已过滤绝大多数直播卡片 / AI 声明视频；若个别响应走了未知接口或页面已在脚本加载前缓存了内容，
+   * 这里在 DOM 层做最后一道兜底：当前屏出现残留直播卡片、或当前视频带「内容由 AI 生成」声明时，
+   * 派发一次滚轮事件自动切到下一条。仅在对应规则开启且视频过滤器启用时生效。 */
+  var domGuardTimer = null;
+  var domGuardLastSkip = 0;
+
+  function domGuardRuleFlags(rules) {
+    var liveOn = false, aigcOn = false;
+    for (var i = 0; i < rules.length; i++) {
+      var r = rules[i];
+      if (!r || r.enable === false || !isObj(r.data)) continue;
+      if (r.data.ruleName === "isLive") liveOn = true;
+      if (r.data.ruleName === "isAigc") aigcOn = true;
+    }
+    return { live: liveOn, aigc: aigcOn };
+  }
+
+  function domSkipCurrentVideo(node) {
+    try {
+      var W = win.WheelEvent || (typeof WheelEvent !== "undefined" ? WheelEvent : null);
+      if (!W) return false;
+      var target = node || doc.body || doc.documentElement;
+      target.dispatchEvent(new W("wheel", { deltaY: 1200, deltaX: 0, bubbles: true, cancelable: true, view: win }));
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function domIsInViewport(node, winH) {
+    try {
+      var r = node.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > winH * 0.25 && r.top < winH * 0.75;
+    } catch (e) { return false; }
+  }
+
+  function domGuardTick() {
+    try {
+      if (!filterEnabled()) return;
+      if (typeof doc.querySelectorAll !== "function") return;
+      var rules = getRules();
+      if (!rules.length) return;
+      var flags = domGuardRuleFlags(rules);
+      if (!flags.live && !flags.aigc) return;
+      var winH = win.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 800;
+      // 1) 当前屏残留的直播卡片：直接滚到下一条
+      if (flags.live) {
+        var liveCards = doc.querySelectorAll('[data-e2e="feed-live"]');
+        for (var k = 0; k < liveCards.length; k++) {
+          if (!domIsInViewport(liveCards[k], winH)) continue;
+          if (Date.now() - domGuardLastSkip <= 2500) return;
+          domGuardLastSkip = Date.now();
+          domSkipCurrentVideo(liveCards[k]);
+          log("DOM 兜底：跳过残留直播卡片");
+          return;
+        }
+      }
+      // 2) 带「作者声明：内容由 AI 生成」的当前视频：滚到下一条
+      if (flags.aigc) {
+        var act = doc.querySelector('[data-e2e="feed-active-video"]');
+        var txt = act ? (act.innerText || act.textContent || "") : "";
+        if (/作者声明[：:]\s*内容由\s*AI\s*生成|内容由\s*AI\s*生成/.test(txt)) {
+          if (Date.now() - domGuardLastSkip <= 2500) return;
+          domGuardLastSkip = Date.now();
+          domSkipCurrentVideo(act);
+          log("DOM 兜底：跳过「内容由 AI 生成」声明视频");
+        }
+      }
+    } catch (e) {}
+  }
+
+  function installDomGuard() {
+    if (domGuardTimer !== null) return;
+    try { domGuardTimer = setInterval(domGuardTick, 800); } catch (e) {}
+  }
+
   /* =======================================================================
    * 6. 启动
    * ===================================================================== */
@@ -2686,6 +2813,7 @@
       initQuality();
       installFetchHook();
       installXHRHook();
+      installDomGuard();
       GM_registerMenuCommand("抖音优化：设置（画质 / 过滤规则）", function () { openPanel(); });
       // 动态菜单名：TamperMonkey 4.x 支持 registerMenu(动态注册)，每次切换后重注册刷新文本
       var menuToggleId = null;
@@ -2788,6 +2916,7 @@
       QUALITY_DEFINITIONS: QUALITY_DEFINITIONS,
       getQualityDefinition: getQualityDefinition,
       parseAwemeInfo: parseAwemeInfo,
+      saveRules: saveRules,
       matchOne: matchOne,
       compareNumber: compareNumber,
       testMatch: testMatch,
@@ -2807,6 +2936,9 @@
       findGearLabel: findGearLabel,
       resetAutoQualityState: resetAutoQualityState,
       isQualityAutoEnabled: isQualityAutoEnabled,
+      domGuardRuleFlags: domGuardRuleFlags,
+      domGuardTick: domGuardTick,
+      isAigcDeclarationText: isAigcDeclarationText,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,
       syncRulesNow: syncRulesNow,

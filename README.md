@@ -50,9 +50,9 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 | 屏蔽广告视频 | 字段级 `isAds`：`is_ads` / `is_ad` / `raw_ad_data` / `ad_info` / `brand_ad.is_ad` |
 | 屏蔽商品推广/带货 | 字段级 `isProduct`：`product_info` / `commerce_info` / `promotions` / `cart_info` / `anchor_info`（type=2 或 extra 含 product_id） |
 | 屏蔽广告话术 | ~55 个带货/引流关键词（仅匹配文案不匹配作者名） |
-| 屏蔽直播/直播间卡片 | 字段级 `isLive`：`cell_room` / `aweme_type=101` / `live_reason` / `live_info` |
+| 屏蔽直播/直播间卡片 | 字段级 `isLive`：`cell_room`（对象或 JSON 字符串）/ `aweme_type=101`（含字符串）/ `live_reason` / `live_info`；模块/搜索接口的 `item.cell_room` 也会合并识别；DOM 兜底自动跳过残留直播卡片 |
 | 屏蔽女权/男女对立/觉醒内容 | 女权/男女对立/婚恋引战/女性成长/觉醒关键词（含少量高召回泛词，误杀可删词） |
-| 屏蔽AI生成视频 | 字段级 `isAigc`：`is_aigc_media` / `is_aigc` / 非空 `aigc_info` / `aigc_type>0`（含 video 内）+ 关键词兜底（横幅文案/话题标签） |
+| 屏蔽AI生成视频 | 字段级 `isAigc`：`is_aigc_media` / `is_aigc` / 非空 `aigc_info` / `aigc_type>0`（含 video 内）/ `video_control.download_info.fail_info.reason=aigc_forbidden` / `fail_info.msg` 含「AI生成」/ `risk_infos.content` 的作者声明「内容由 AI 生成」；关键词兜底覆盖 `desc/textExtra/videoTag/mixInfoName/seriesName/riskInfoContent`（兼容「AI 生成」带空格写法）；DOM 兜底自动跳过带 AI 声明的当前视频 |
 | 屏蔽网赚/刷单/荐股/博彩引流 | 引流话术关键词 |
 | 屏蔽短剧/小说推文引流 | 推文引流关键词 |
 | 屏蔽卖课/知识付费 | 卖课话术 |
@@ -67,6 +67,10 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 | 屏蔽英雄联盟/LOL相关 | 英雄联盟/云顶之弈/金铲铲/LPL/LCK/战队选手/英雄名/装备术语（英文用词边界，易歧义词未收） |
 | 屏蔽零点赞视频（默认关） | `diggCount = 0`，需要时手动启用 |
 | 作者黑名单（函数） | 自定义函数（支持函数体 / `function(data){}` / 箭头函数），把作者昵称填进 `BLOCK` 数组即可生效 |
+
+### DOM 兜底（2.2.7）
+
+- 推荐页首屏视频由页面 SSR 内嵌、不经 XHR/fetch，接口 hook 无法拦截；个别响应也可能走未知接口。脚本每 0.8 秒检查一次页面：当前屏出现残留直播卡片（`[data-e2e="feed-live"]`）或当前视频带「作者声明：内容由 AI 生成」时，派发一次合成滚轮事件自动切到下一条（2.5 秒冷却，仅对应规则开启且过滤器启用时生效）
 
 ### 屏蔽统计
 
@@ -104,11 +108,16 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 ## 开发与测试
 
 ```bash
-node tests/selftest.js   # 144 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步/自动最高画质
+node tests/selftest.js   # 162 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步/自动最高画质/AIGC声明与直播兜底
 node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存、responseType=json、统计
 ```
 
 ## 版本
+
+**2.2.7**：
+- AIGC 漏网修复：实测新版接口把 AIGC 标记放在 `video_control.download_info.fail_info`（`{code:200142,msg:"作品含AI生成内容暂不可下载",reason:"aigc_forbidden"}`），作者声明在 `risk_infos.content`；`detectAigc` 新增这两类判定，关键词规则新增 `riskInfoContent` 字段并兼容 `AI 生成`/`AI 创作` 带空格写法
+- 直播兜底：`isLive` 兼容字符串形式 `cell_room` 与字符串 `101`，模块/搜索接口（type 3/4）合并 `item.cell_room`；新增 DOM 守卫——残留直播卡片或带 AI 声明的当前视频自动滚轮跳到下一条（覆盖 SSR 首屏/未知接口）
+- 自测新增 18 项断言（共 162 项），hook 测试 15 项；真机抓包回放：真实 feed 的 `aweme_type=101` 直播条目与 `aigc_forbidden` 视频均被移除，注入脚本滚动 30 轮无直播卡片露出、无报错
 
 **2.2.6**：
 - 画质页新增「自动最高画质」开关，可切换为「不执行」（关闭后脚本不自动切换画质、不写任何画质配置，完全交给播放器；设置持久保存，默认开启）

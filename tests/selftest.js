@@ -396,4 +396,57 @@ async function runV2Tests() {
   ok("pickFallbackGear: 只有智能 → null", API.pickFallbackGear(["智能"], -2) === null);
   ok("findGearLabel: 按档位找菜单标签", API.findGearLabel(["超清 4K", "高清 1080P", "智能"], 1) === "高清 1080P");
   ok("findGearLabel: 跳过登录专享项", API.findGearLabel(["超清 4K登录即享", "智能"], -2) === null);
+
+  // v2.2.7 AIGC / 直播兜底
+  console.log("\n== v2.2.7 AIGC 声明 & 直播兜底 ==");
+  const aigcFail = { aweme_id: "7720575493942021402", aweme_type: 0, desc: "如果你不小心考上了剑桥大学 #剑桥大学", author: { nickname: "x" }, video: { width: 1080, height: 1920 }, statistics: {}, risk_infos: { content: "", type: 0 }, video_control: { download_info: { fail_info: { code: 200142, msg: "作品含AI生成内容暂不可下载", reason: "aigc_forbidden" }, level: 1 } } };
+  ok("isAigc: fail_info.reason=aigc_forbidden", API.parseAwemeInfo(aigcFail).isAigc === true);
+  ok("isAigc: fail_info.msg 含「AI生成」", API.parseAwemeInfo({ aweme_id: "2", video_control: { download_info: { fail_info: { msg: "作品含AI生成内容暂不可下载" } } } }).isAigc === true);
+  ok("isAigc: risk_infos.content「作者声明：内容由 AI 生成」", API.parseAwemeInfo({ aweme_id: "3", risk_infos: { content: "作者声明：内容由 AI 生成" } }).isAigc === true);
+  ok("isAigc: 其他作者声明不误杀（个人观点/引人不适/来源于其他用户）", API.parseAwemeInfo({ aweme_id: "4", risk_infos: { content: "作者声明：个人观点，仅供参考" } }).isAigc === false && API.parseAwemeInfo({ aweme_id: "5", risk_infos: { content: "作者声明：可能引人不适，请谨慎观看" } }).isAigc === false && API.parseAwemeInfo({ aweme_id: "6", risk_infos: { content: "作者声明：内容来源于其他用户" } }).isAigc === false);
+  ok("isAigc: 普通视频 + 空 fail_info 仍为 false", API.parseAwemeInfo({ aweme_id: "7", desc: "美食", video_control: { download_info: {} } }).isAigc === false);
+  ok("riskInfoContent 作为规则字段可匹配", API.parseAwemeInfo({ aweme_id: "8", risk_infos: { content: "作者声明：内容由 AI 生成" } }).riskInfoContent === "作者声明：内容由 AI 生成");
+  const aigcTextRule = { enable: true, uuid: "rule-aigc-text-227", data: { scope: ["all"], ruleName: ["desc", "textExtra", "videoTag", "mixInfoName", "seriesName", "riskInfoContent"], ruleValue: "作者声明[：:][ ]*内容由[ ]*AI[ ]*生成|内容由[ ]*AI[ ]*生成|AI[ ]*生成|AI[ ]*创作|AI[ ]*制作|AIGC|疑似AI|人工智能生成|AI[ ]*配音|AI[ ]*绘画|AI[ ]*换脸|数字人|虚拟主播|AI[ ]*教程", isFunctionHandler: false }, dynamicData: [] };
+  ok("关键词规则命中 riskInfoContent", !!API.checkRulesSync([aigcTextRule], API.parseAwemeInfo({ aweme_id: "9", risk_infos: { content: "作者声明：内容由 AI 生成" } }), "xhr-tab"));
+  ok("关键词规则命中带空格的「AI 创作」话题", !!API.checkRulesSync([aigcTextRule], API.parseAwemeInfo({ aweme_id: "10", desc: "短剧 #AI 创作浪潮计划", text_extra: [{ hashtag_name: "AI 创作浪潮计划" }] }), "xhr-tab"));
+  ok("isLive: cell_room 为 JSON 字符串", API.parseAwemeInfo({ aweme_id: "L2", cell_room: JSON.stringify({ rawdata: JSON.stringify({ title: "直播间", owner: { nickname: "主播" }, user_count: 10 }) }) }).isLive === true);
+  ok("isLive: aweme_type 为字符串 101", API.parseAwemeInfo({ aweme_id: "L3", aweme_type: "101" }).isLive === true);
+  const liveRule = { enable: true, uuid: "rule-live-test", data: { scope: ["all"], ruleName: "isLive", ruleValue: "true", isFunctionHandler: false }, dynamicData: [] };
+  const liveRawFeed = JSON.stringify({ aweme_list: [{ aweme_id: "L4", aweme_type: 101, cell_room: { rawdata: JSON.stringify({ id: 1, title: "直播", owner: { web_rid: "999", nickname: "主播" }, user_count: 123 }) } }, { aweme_id: "V1", aweme_type: 0, desc: "普通视频", author: { nickname: "n" }, video: {}, statistics: {} }], has_more: 1 });
+  const liveRes = API.processResponseSync({ scope: "xhr-tab", type: 1 }, liveRawFeed, [liveRule]);
+  ok("真实 feed 形态：直播条目被 rule-live 移除，普通视频保留", liveRes.removed === 1 && JSON.parse(liveRes.text).aweme_list.length === 1 && JSON.parse(liveRes.text).aweme_list[0].aweme_id === "V1", liveRes.hits);
+  const moduleFeed = JSON.stringify({ cards: [{ aweme: { aweme_id: "M1", desc: "普通" }, cell_room: { rawdata: JSON.stringify({ title: "直播" }) } }] });
+  const modRes = API.processResponseSync({ scope: "xhr-module", type: 3 }, moduleFeed, [liveRule]);
+  ok("module/feed（type 3）item.cell_room 合并后也能识别直播", modRes.removed === 1);
+  ok("domGuardRuleFlags 读取规则开关", JSON.stringify(API.domGuardRuleFlags([liveRule, { enable: true, uuid: "a", data: { ruleName: "isAigc" } }, { enable: false, uuid: "b", data: { ruleName: "isLive" } }])) === JSON.stringify({ live: true, aigc: true }));
+  ok("isAigcDeclarationText 判定", API.isAigcDeclarationText("作者声明：内容由 AI 生成") === true && API.isAigcDeclarationText("作品含AI生成内容暂不可下载") === true && API.isAigcDeclarationText("作者声明：个人观点，仅供参考") === false);
+  {
+    const origQS = doc.querySelector, origQSA = doc.querySelectorAll;
+    const origWheel = win.WheelEvent; const origH = win.innerHeight;
+    let skipped = 0, liveSkipped = 0;
+    const fakeAct = { innerText: "作者声明：内容由 AI 生成", dispatchEvent(ev) { if (ev && ev.type === "wheel") skipped++; return true; } };
+    const fakeLive = { innerText: "直播中", dispatchEvent(ev) { if (ev && ev.type === "wheel") liveSkipped++; return true; }, getBoundingClientRect() { return { width: 400, height: 600, top: 100, bottom: 700 }; } };
+    win.WheelEvent = function (type) { this.type = type; };
+    win.innerHeight = 800;
+    doc.querySelector = function (sel) { return sel === "[data-e2e=\"feed-active-video\"]" ? fakeAct : null; };
+    doc.querySelectorAll = function (sel) { return sel === "[data-e2e=\"feed-live\"]" ? [] : []; };
+    API.saveRules([{ enable: true, uuid: "aigc", data: { scope: ["all"], ruleName: "isAigc", ruleValue: "true", isFunctionHandler: false } }]);
+    API.domGuardTick();
+    ok("domGuardTick: 当前视频带 AI 声明时触发滚轮跳过", skipped === 1, skipped);
+    skipped = 0;
+    API.domGuardTick();
+    ok("domGuardTick: 2.5 秒冷却内不重复触发", skipped === 0, skipped);
+    API.saveRules([{ enable: true, uuid: "live", data: { scope: ["all"], ruleName: "isLive", ruleValue: "true", isFunctionHandler: false } }]);
+    doc.querySelectorAll = function (sel) { return sel === "[data-e2e=\"feed-live\"]" ? [fakeLive] : []; };
+    const realNow = Date.now; Date.now = function () { return realNow() + 10000; };
+    API.domGuardTick();
+    Date.now = realNow;
+    ok("domGuardTick: 当前屏残留直播卡片时触发滚轮跳过", liveSkipped === 1, liveSkipped);
+    API.saveRules([{ enable: false, uuid: "live", data: { scope: ["all"], ruleName: "isLive", ruleValue: "true", isFunctionHandler: false } }]);
+    liveSkipped = 0; Date.now = function () { return realNow() + 20000; };
+    API.domGuardTick();
+    Date.now = realNow;
+    ok("domGuardTick: 规则关闭时不触发", liveSkipped === 0, liveSkipped);
+    doc.querySelector = origQS; doc.querySelectorAll = origQSA; win.WheelEvent = origWheel; win.innerHeight = origH;
+  }
 }
