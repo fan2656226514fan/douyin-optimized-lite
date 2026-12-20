@@ -163,5 +163,20 @@
       "isFunctionHandler": false,
       "remarks": "性别对立/婚恋冲突/引战关键词。已剔除高风险泛词（绿茶/渣男/海王/小仙女/集美/打拳在拳击语境/绿帽/出轨等），降低误杀"
     }
+  },
+  {
+    "enable": true,
+    "uuid": "rule-author-block-demo",
+    "name": "作者黑名单（函数示例）",
+    "data": {
+      "scope": [
+        "all"
+      ],
+      "ruleName": "custom",
+      "ruleValue": "function(data){ var a = data.transformAwemeInfo(); var BLOCK = []; var nick = (a && a.nickname) || ''; return BLOCK.indexOf(nick) !== -1; }",
+      "isFunctionHandler": true,
+      "remarks": "函数规则：data.transformAwemeInfo() 或 data.transformAwemeInfo.nickname 取字段，data.awemeInfo 取原始 aweme，return true 即过滤"
+    },
+    "dynamicData": []
   }
 ]

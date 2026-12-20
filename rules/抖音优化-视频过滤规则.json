@@ -91,7 +91,7 @@
       "ruleName": "isAds",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "抖音接口标记的广告视频（is_ads/raw_ad_data/brand_ad），字段解析内置三重判定，零误杀"
+      "remarks": "抖音接口标记的广告视频：is_ads / is_ad / raw_ad_data / ad_info / web_raw_data.brand_ad.is_ad 任一命中"
     },
     "dynamicData": []
   },
@@ -106,7 +106,7 @@
       "ruleName": "isProduct",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "挂购物车/付费内容/商品信息的带货视频"
+      "remarks": "带货/挂车视频：product_info / commerce_info / promotions / cart_info / anchor_info（type=2 或 extra 含 product_id 等）任一命中"
     },
     "dynamicData": []
   },
@@ -141,7 +141,7 @@
       "ruleName": "isLive",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "推荐流里的直播间卡片（cell_room 结构），字段级判定零误杀"
+      "remarks": "推荐流直播间卡片：cell_room 结构、aweme_type=101、live_reason 或 live_info 任一命中"
     }
   },
   {
@@ -175,7 +175,7 @@
       "ruleName": "isAigc",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "接口结构化字段：is_aigc_media 或非空 aigc_info 命中即过滤（零误杀）"
+      "remarks": "接口结构化字段：is_aigc_media / is_aigc / 非空 aigc_info / aigc_type>0（含 video 内）任一命中"
     },
     "dynamicData": []
   },
@@ -396,8 +396,8 @@
       ],
       "ruleName": "custom",
       "isFunctionHandler": true,
-      "ruleValue": "function(data){ var a = data.transformAwemeInfo(); var BLOCK = []; var nick = (a && a.author && a.author.nickname) || ''; return BLOCK.indexOf(nick) !== -1; }",
-      "remarks": "在 BLOCK 数组里填作者名，精确屏蔽指定作者"
+      "ruleValue": "function(data){ var a = data.transformAwemeInfo(); var BLOCK = []; var nick = (a && a.nickname) || ''; return BLOCK.indexOf(nick) !== -1; }",
+      "remarks": "在 BLOCK 数组里填作者名（昵称）即可精确屏蔽；也支持 data.transformAwemeInfo.nickname 写法"
     },
     "dynamicData": []
   }
