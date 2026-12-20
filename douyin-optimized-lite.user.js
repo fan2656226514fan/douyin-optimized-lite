@@ -1,11 +1,11 @@
 // ==UserScript==
-// @name         抖音优化 · 精简版（记住选择画质 + 自定义视频过滤器）
+// @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.2.0
+// @version      2.2.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
-// @description  从「抖音优化」重构：仅保留【记住选择画质】与【自定义视频过滤器】，其余功能全部剔除。零外部依赖，规则格式与原版兼容。
+// @description  从「抖音优化」重构：保留【自动最高画质 / 记住选择画质】与【自定义视频过滤器】，其余功能全部剔除。零外部依赖，规则格式与原版兼容。
 // @license      GPL-3.0-only
 // @supportURL   https://github.com/WhiteSevs/TamperMonkeyScript/issues
 // @match        *://*.douyin.com/*
@@ -60,6 +60,11 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.2.1：
+ *   - 画质策略精简为三档并重新排序：自动最高画质（推荐，默认）/ 记住手动选择 / 不干预画质；
+ *     移除「强制：超清 4K / 2K / 1080P / 720P / 540P / 极速 / 智能」等强制画质档位及其代码，
+ *     旧版 force 设置自动迁移为「自动最高画质」。
  */
 
 (function () {
@@ -76,8 +81,7 @@
   var KEY = {
     rules: "dy-video-filter-rule", // 与原版一致，可直接迁移旧规则
     filterEnable: "shieldVideo-exec-network-enable", // 与原版一致
-    qualityMode: "dy-refactor-quality-mode", // remember | force | auto | off
-    qualityForced: "dy-refactor-quality-forced", // 强制档位 gearType
+    qualityMode: "dy-refactor-quality-mode", // auto | remember | off
     qualityRemembered: "dy-refactor-quality-remembered", // 记住的手动选择 gearType
     qualityRememberedAt: "dy-refactor-quality-remembered-at",
     stats: "dy-refactor-filter-stats",
@@ -86,7 +90,8 @@
     ruleSyncEnable: "dy-refactor-rules-auto-sync" // 规则自动同步开关（默认开）
   }
 
-  var SCRIPT_VERSION = "2.2.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.2.1"; // 面板标题版本号：发版时同步更新
+  var LEGACY_QUALITY_FORCED_KEY = "dy-refactor-quality-forced"; // v2.2.1 起废弃，仅用于清理旧设置
   var unlockQuality = false; // v1.0.17：解锁更高画质开关;
 
   var QUALITY_SESSION_KEY = "MANUAL_SWITCH";
@@ -289,11 +294,16 @@
     }
   }
 
-  /** 按当前配置决定要应用的档位；返回 null 表示不干预 */
+  /** 当前画质策略：auto（默认，自动最高画质）| remember（记住手动选择）| off（不干预） */
+  function getQualityMode() {
+    var m = gv(KEY.qualityMode, "auto");
+    if (m === "auto" || m === "remember" || m === "off") return m;
+    return "auto"; // 旧版 "force" 等已移除的取值统一迁移为自动最高画质
+  }
+
+  /** 按当前配置决定要应用的档位；返回 null 表示不写 MANUAL_SWITCH（auto / off） */
   function resolveQualityGearType() {
-    var mode = gv(KEY.qualityMode, "remember");
-    if (mode === "off" || mode === "auto") return null; // auto 由播放器画质菜单实时切换，不写 MANUAL_SWITCH
-    if (mode === "force") return gv(KEY.qualityForced, -2);
+    if (getQualityMode() !== "remember") return null;
     var remembered = gv(KEY.qualityRemembered, null);
     return remembered === null || remembered === undefined ? null : remembered;
   }
@@ -396,7 +406,7 @@
   var autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false };
 
   function isAutoQualityMode() {
-    return gv(KEY.qualityMode, "remember") === "auto";
+    return getQualityMode() === "auto";
   }
 
   function resetAutoQualityState() {
@@ -2042,7 +2052,7 @@
         sv("dy-refactor-unlock-quality", unlockQuality);
         if (unlockQuality) {
           showToast("已开启解锁更高画质——当前画质将被强制保持");
-          // 立即强制一次（清掉本页降级重新尝试）
+          // 立即重新应用一次（清掉本页降级重新尝试）
           resetQualityFallback();
           var gt = resolveEffectiveGearType();
           if (gt !== null) applyQuality(gt);
@@ -2063,7 +2073,7 @@
         saveQualityFromUI();
         resetQualityFallback();
         var gt = resolveQualityGearType();
-        var modeNow = gv(KEY.qualityMode, "remember");
+        var modeNow = getQualityMode();
         var qmsg;
         if (gt === null) {
           if (modeNow === "auto") {
@@ -2073,7 +2083,7 @@
           } else {
             qmsg = modeNow === "off"
               ? "当前策略为「不干预画质」，未写入。"
-              : "「记住手动选择」尚无记录：请在播放器里手动选一次画质，或改用「强制」档位。";
+              : "「记住手动选择」尚无记录：请在播放器里手动选一次画质，或改用「自动最高画质」。";
           }
         } else {
           var def = getQualityDefinition(gt);
@@ -2737,19 +2747,14 @@
   }
 
   function qualityModeLabel() {
-    var mode = gv(KEY.qualityMode, "remember");
+    var mode = getQualityMode();
     if (mode === "off") return "不干预画质";
     if (mode === "auto") return "自动最高画质";
-    if (mode === "force") {
-      var d = getQualityDefinition(gv(KEY.qualityForced, -2));
-      return "强制：" + (d ? d.gearName : "?");
-    }
     return "记住手动选择";
   }
 
   function renderQualityTab() {
-    var mode = gv(KEY.qualityMode, "remember");
-    var forced = gv(KEY.qualityForced, -2);
+    var mode = getQualityMode();
     var remembered = gv(KEY.qualityRemembered, null);
     var rememberedDef = remembered === null ? null : getQualityDefinition(remembered);
     var activeGt = resolveQualityGearType();
@@ -2760,15 +2765,11 @@
     var options = '<option value="auto"' + (mode === "auto" ? " selected" : "") + '>自动最高画质（每个视频自动选最高可用，推荐）</option>' +
       '<option value="remember"' + (mode === "remember" ? " selected" : "") + '>记住手动选择</option>' +
       '<option value="off"' + (mode === "off" ? " selected" : "") + '>不干预画质</option>';
-    QUALITY_DEFINITIONS.forEach(function (d) {
-      if (d.gearName === "无") return;
-      options += '<option value="force:' + d.gearType + '"' + (mode === "force" && forced === d.gearType ? " selected" : "") + '>强制：' + esc(d.gearName) + "</option>";
-    });
 
     el("dy-rf-tab-quality").innerHTML =
       '<div class="row"><label class="lb">画质策略</label><div style="flex:1"><select id="dy-rf-q-mode">' + options + "</select>" +
-      '<p class="hint" style="margin-left:0">「自动最高画质」：每个视频成为当前播放时，脚本读取播放器画质菜单里该视频实际可选的档位，自动点击最高的一档（只有真有 2K/4K 流的视频菜单里才会出现 2K/4K 选项）；高画质卡加载超过 7 秒会自动点回 1080P。<br>「记住手动选择」：在播放器里选一次画质，脚本用 GM 记住并在下次打开页面时自动恢复（写入官方 <code>sessionStorage.MANUAL_SWITCH</code>）。<br>「强制」：忽略手动选择，始终使用指定档位。「不干预」：完全不写画质配置。<b>改动即时保存。</b></p></div></div>' +
-      '<div class="row"><label class="lb">解锁更高画质</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (unlockQuality ? "on" : '') + '" data-act="unlock-quality" data-on="' + (unlockQuality ? "1" : "0") + '">' + (unlockQuality ? "已开启（点击关闭）" : "已关闭（点击开启）") + '</button><p class="hint" style="margin-left:0">开启后，脚本会监控播放器画质变化，如果被抖音降级会自动强制回目标档位（仅对「记住手动选择」和「强制」模式生效）。</p></div></div>' +
+      '<p class="hint" style="margin-left:0">「自动最高画质」：每个视频成为当前播放时，脚本读取播放器画质菜单里该视频实际可选的档位，自动点击最高的一档（只有真有 2K/4K 流的视频菜单里才会出现 2K/4K 选项）；高画质卡加载超过 7 秒会自动点回 1080P。<br>「记住手动选择」：在播放器里选一次画质，脚本用 GM 记住并在下次打开页面时自动恢复（写入官方 <code>sessionStorage.MANUAL_SWITCH</code>）。<br>「不干预画质」：脚本既不写画质配置也不自动切换，完全交给播放器自己决定。<b>改动即时保存。</b></p></div></div>' +
+      '<div class="row"><label class="lb">解锁更高画质</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (unlockQuality ? "on" : '') + '" data-act="unlock-quality" data-on="' + (unlockQuality ? "1" : "0") + '">' + (unlockQuality ? "已开启（点击关闭）" : "已关闭（点击开启）") + '</button><p class="hint" style="margin-left:0">开启后，脚本会监控播放器画质变化，如果被抖音降级会自动恢复回记忆的档位（仅对「记住手动选择」模式生效）。</p></div></div>' +
       '<div class="row"><label class="lb">生效状态</label><div style="flex:1;padding-top:6px">' +
       (mode === "auto"
         ? (function () {
@@ -2785,23 +2786,17 @@
         ? "<b>" + esc(rememberedDef.gearName) + "</b>（gearType=" + remembered + "）" + (function(){ var t=gv(KEY.qualityRememberedAt,null); return t ? " <span style='color:#86909c'>记于 " + esc(new Date(t).toLocaleTimeString()) + "</span>" : ""; })()
         : "<span style=\"color:#86909c\">暂无（在播放器里手动切换一次画质后自动记住）</span>") +
       ' <button class="btn sm" data-act="q-clear" style="margin-left:8px">清除记忆</button></div></div>' +
-      '<div class="row"><label class="lb">立即应用</label><div style="flex:1;padding-top:6px"><button class="btn sm" data-act="q-apply">按当前策略写入画质</button> <button class="btn sm" data-act="q-reload">刷新页面生效</button></div></div>' +
+      '<div class="row"><label class="lb">立即应用</label><div style="flex:1;padding-top:6px"><button class="btn sm" data-act="q-apply">按当前策略应用</button> <button class="btn sm" data-act="q-reload">刷新页面生效</button></div></div>' +
       '<div class="row"><label class="lb">操作结果</label><div style="flex:1"><div id="dy-rf-q-result" style="padding:6px 9px;background:#f7f8fa;border:1px solid #e5e6eb;border-radius:5px;min-height:18px;color:#4e5969">' + esc(panelResult || "尚未操作") + '</div></div></div>' +
       '<div class="row"><label class="lb">播放器实际值</label><div style="flex:1"><div style="padding:6px 9px;background:#f7f8fa;border:1px solid #e5e6eb;border-radius:5px;font:12px monospace;word-break:break-all;color:#4e5969">' + esc(readQualitySession()) + '</div><p class="hint" style="margin-left:0">这是抖音播放器读取的 <code>sessionStorage.MANUAL_SWITCH</code>。手动切换画质后此值会变，脚本会自动记住。</p></div></div>' +
-      "<details><summary>实现说明</summary>官方脚本把 <code>{done, gearClarity, qualityType, gearName, gearType, clarityReal}</code> 写入 <code>sessionStorage[\"MANUAL_SWITCH\"]</code>，抖音播放器读取它决定清晰度。本版保留完全相同的数据结构与 200ms×1s 的重写节奏，仅增加 GM 持久化与手动选择监听。已剔除「解锁更高画质 / 篡改设备画像」。</details>";
+      "<details><summary>实现说明</summary>官方脚本把 <code>{done, gearClarity, qualityType, gearName, gearType, clarityReal}</code> 写入 <code>sessionStorage[\"MANUAL_SWITCH\"]</code>，抖音播放器读取它决定清晰度。本版保留完全相同的数据结构与 200ms×1s 的重写节奏，仅增加 GM 持久化与手动选择监听。已剔除「篡改设备画像」等其余功能。</details>";
   }
 
   function saveQualityFromUI() {
     var node = el("dy-rf-q-mode");
     if (!node) return;
     var v = node.value;
-    if (v === "auto") sv(KEY.qualityMode, "auto");
-    else if (v === "remember") sv(KEY.qualityMode, "remember");
-    else if (v === "off") sv(KEY.qualityMode, "off");
-    else if (v.indexOf("force:") === 0) {
-      sv(KEY.qualityMode, "force");
-      sv(KEY.qualityForced, Number(v.slice(6)));
-    }
+    if (v === "auto" || v === "remember" || v === "off") sv(KEY.qualityMode, v);
   }
 
   function savePanel() {
@@ -3050,6 +3045,14 @@
     try {
       // 尽早注册 window 捕获阶段委托，抢在页面脚本之前（document-start）
       ensureDelegates();
+      // v2.2.1：移除「强制画质」档位，旧的 force 设置一次性迁移为「自动最高画质」并清掉废弃键
+      try {
+        if (gv(KEY.qualityMode, "") === "force") {
+          sv(KEY.qualityMode, "auto");
+          log("旧版「强制画质」设置已迁移为「自动最高画质」");
+        }
+        if (typeof GM_deleteValue === "function") GM_deleteValue(LEGACY_QUALITY_FORCED_KEY);
+      } catch (e) {}
       initQuality();
       installFetchHook();
       installXHRHook();
@@ -3138,7 +3141,7 @@
         registerSyncMenus();
         scheduleRulesSync();
       }
-      log("已加载。画质策略=" + gv(KEY.qualityMode, "remember") + "，过滤规则=" + getRules().length + " 条，过滤器=" + (filterEnabled() ? "开" : "关"));
+      log("已加载。画质策略=" + getQualityMode() + "，过滤规则=" + getRules().length + " 条，过滤器=" + (filterEnabled() ? "开" : "关"));
       // v1.0.19：从 GM 读取解锁更高画质开关（持久化，刷新不重置）
       unlockQuality = gv("dy-refactor-unlock-quality", false) === true;
       // v1.0.17：启动解锁更高画质监控
@@ -3171,6 +3174,8 @@
       replaceCursorInBody: replaceCursorInBody,
       reqCursor: reqCursor,
       applyCursor: applyCursor,
+      getQualityMode: getQualityMode,
+      resolveQualityGearType: resolveQualityGearType,
       nextFallbackGear: nextFallbackGear,
       shouldDegradeQuality: shouldDegradeQuality,
       resolveEffectiveGearType: resolveEffectiveGearType,

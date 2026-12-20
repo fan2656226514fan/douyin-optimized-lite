@@ -413,10 +413,15 @@ async function runV2Tests() {
   ok("shouldDegradeQuality: 视频健康播放 → 不降级", API.shouldDegradeQuality(-2, { playing: true, healthy: true }, 9000) === false);
   ok("shouldDegradeQuality: 1080P 卡住 → 不降级", API.shouldDegradeQuality(1, { playing: true, healthy: false }, 9000) === false);
   ok("shouldDegradeQuality: 暂停状态不计卡顿", API.shouldDegradeQuality(-2, { playing: false, healthy: false }, 9000) === false);
+  store["dy-refactor-quality-mode"] = "remember";
+  store["dy-refactor-quality-remembered"] = 1;
+  ok("resolveEffectiveGearType: remember 模式返回记忆档位 1080P", API.resolveEffectiveGearType() === 1);
+  API.resetQualityFallback();
+  delete store["dy-refactor-quality-mode"];
+  delete store["dy-refactor-quality-remembered"];
   store["dy-refactor-quality-mode"] = "force";
   store["dy-refactor-quality-forced"] = -2;
-  ok("resolveEffectiveGearType: 未降级时保持强制 4K", API.resolveEffectiveGearType() === -2);
-  API.resetQualityFallback();
+  ok("v2.2.1 旧 force 设置迁移为 auto（不写 MANUAL_SWITCH）", API.getQualityMode() === "auto" && API.resolveEffectiveGearType() === null && API.isAutoQualityMode() === true);
   delete store["dy-refactor-quality-mode"];
   delete store["dy-refactor-quality-forced"];
 
@@ -438,7 +443,10 @@ async function runV2Tests() {
   ok("isAutoQualityMode: auto 模式为 true", API.isAutoQualityMode() === true);
   ok("auto 模式不写 MANUAL_SWITCH（不做存储路径）", API.resolveEffectiveGearType() === null);
   ok("isAutoClickNoise: 非自动点击时为 false", API.isAutoClickNoise() === false);
-  store["dy-refactor-quality-mode"] = "force";
-  ok("isAutoQualityMode: force 模式为 false", API.isAutoQualityMode() === false);
+  store["dy-refactor-quality-mode"] = "remember";
+  ok("isAutoQualityMode: remember 模式为 false", API.isAutoQualityMode() === false);
+  store["dy-refactor-quality-mode"] = "off";
+  ok("getQualityMode: off 模式且不写 MANUAL_SWITCH", API.getQualityMode() === "off" && API.resolveEffectiveGearType() === null);
   delete store["dy-refactor-quality-mode"];
+  ok("getQualityMode: 未设置时默认 auto（推荐）", API.getQualityMode() === "auto" && API.isAutoQualityMode() === true);
 }
