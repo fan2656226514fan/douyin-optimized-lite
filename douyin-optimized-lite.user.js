@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.7
+// @version      2.3.8
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.8：
+ *   - 去掉自动画质切换时的页面提示（「已自动切换到 超清 4K」等，弹在顶部搜索框位置挡住搜索栏），
+ *     高画质卡顿降级也不再弹「高画质加载超时，已自动降到 …」；切换/降级仍写日志（自动画质：…）并在设置面板生效状态里显示。
  *
  * v2.3.7：
  *   - 首页推荐（抖音精选）/ 推荐 feed 页面整体上移约 20px、第一行弹幕被顶部搜索栏/头部遮挡、底部控制条上移留下黑边：
@@ -158,7 +162,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.7"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.8"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -522,7 +526,6 @@
         st.selected = best; st.decided = true; st.fallback = false; st.stallSince = 0; st.stallLast = -1;
         var def = getQualityDefinition(best);
         log("自动画质：当前视频最高可用 " + (def ? def.gearName : best) + "，已切换");
-        try { showToast("已自动切换到 " + (def ? def.gearName : best)); } catch (e) {}
       }
       return;
     }
@@ -558,7 +561,6 @@
           st.selected = best2; st.decided = true; st.fallback = false; st.stallSince = 0; st.stallLast = -1;
           var d2 = getQualityDefinition(best2);
           log("自动画质：当前视频最高可用 " + (d2 ? d2.gearName : best2) + "，已切换");
-          try { showToast("已自动切换到 " + (d2 ? d2.gearName : best2)); } catch (e) {}
         }
       } catch (e) {}
     }, AUTO_MENU_WAIT);
@@ -586,7 +588,6 @@
       st.selected = fb; st.fallback = true; st.stallSince = 0; st.stallLast = -1;
       var fdef = getQualityDefinition(fb);
       log("自动画质：高画质加载卡住 " + Math.round(stalledMs / 1000) + " 秒，已自动降到 " + (fdef ? fdef.gearName : fb));
-      try { showToast("高画质加载超时，已自动降到 " + (fdef ? fdef.gearName : fb)); } catch (e) {}
     }
   }
 

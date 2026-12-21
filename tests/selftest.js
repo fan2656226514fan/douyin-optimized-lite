@@ -451,4 +451,7 @@ async function runV2Tests() {
   ok("v2.3.7：showToast 先注入独立样式 #dy-rf-toast-style 再创建 toast", typeof API.showToast === "function" && code.includes('if (el("dy-rf-toast-style")) return;') && code.includes('s.id = "dy-rf-toast-style";') && /function showToast\(msg\) \{\s*ensureToastStyle\(\);\s*var t = el\("dy-rf-toast"\);/.test(code));
   ok("v2.3.7：面板 CSS 数组复用 TOAST_CSS（不再各写一份）", /\n    TOAST_CSS\r?\n  \]\.join\("\\n"\);/.test(code));
 
+  // ---- v2.3.8：自动画质切换/降级不再弹页面提示（原 toast 弹在顶部搜索框位置） ----
+  ok("v2.3.8：自动画质切换/降级不再弹 toast（日志与面板状态保留）", !code.includes('showToast("已自动切换到') && !code.includes('showToast("高画质加载超时') && code.includes('自动画质：当前视频最高可用 " + (def ? def.gearName : best) + "，已切换"') && code.includes('自动画质：高画质加载卡住 " + Math.round(stalledMs / 1000)'));
+
 }
