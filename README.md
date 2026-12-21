@@ -92,7 +92,8 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 - v2.3.1：与播放器同级的浮层（视频详情页左上角返回按钮、首页左上角搜索胶囊 `.HlVWgVN0` 等）在全屏清屏时一并隐藏（`:has(> .basePlayerContainer…) > :not(.basePlayerContainer)`），只留播放器本身（弹幕在播放器内部不受影响）
 - v2.3.2：搜索页视频弹层（`modal_id`）等布局里，关闭/返回按钮、搜索条挂在全屏元素下更深层的兄弟分支里；改为沿播放器祖先链逐层隐藏「不含播放器」的兄弟子树（`:fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer)`），搜索弹层全屏清屏后左上角关闭按钮也不再残留
 - v2.3.3：先点「清屏」再点「全屏」时，站点不会重新计算布局，播放器父容器仍停在侧边面板（评论/合集）打开时的窄宽度，`overflow:hidden` 会把铺满窗口的视频右侧裁掉、露出一条黑边。`fsFillSync()` 在全屏 + 清屏状态下实测播放器宽度，确实比视口窄时才给播放器及其祖先链打上 `.dy-fs-fill`（`width:100vw !important`）撑满；正常满宽的布局（首页、搜索弹层等）不受影响
-- v2.3.4：修复搜索页视频弹层先清屏再点全屏直接黑屏。原因是 v2.3.2 的逐层隐藏规则把竖排轮播轨道里尚未挂载播放器的空 slide 也设成了 `display:none`，轨道布局高度变化后站点按原高度算出的 `translateY` 把当前画面移出视口。现在隐藏规则跳过轮播轨道（`:not(:has(> .dySwiperSlide))`）并且不隐藏含 `<video>` 的分支；`fsFillSync()` 也只给确实窄于视口的祖先（通常 3 层：`basePlayerContainer` / `slider-video` / `playerContainer`）打 `.dy-fs-fill`，不再动轮播轨道和 slide
+- v2.3.4：修复搜索页视频弹层先清屏再点全屏直接黑屏。原因是 v2.3.2 的逐层隐藏规则把竖排轮播轨道里尚未挂载播放器的空 slide 也设成了 `display:none`，轨道布局高度变化后站点按原高度算出的 `translateY` 把当前画面移出视口。现在隐藏规则跳过轮播轨道（`:not(:has(> .dySwiperSlide))`）；`fsFillSync()` 也只给确实窄于视口的祖先（通常 3 层：`basePlayerContainer` / `slider-video` / `playerContainer`）打 `.dy-fs-fill`，不再动轮播轨道和 slide
+- v2.3.5：修复全屏 + 清屏时右侧合集/评论面板不立即消失、先变黑约 2 秒才消失。v2.3.4 曾给隐藏规则加 `:not(:has(video))` 例外，含预览 `<video>` 的面板分支被放过、改由站点自己的收起动画处理；去掉该例外（播放器分支本身含 `.basePlayerContainer` 不会被隐藏），面板分支立即 `display:none`
 - 恢复：再按 J 取消清屏，或 Esc 退出全屏
 
 ### 界面微调与休息提醒屏蔽（v2.2.9）
@@ -121,14 +122,18 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 ## 开发与测试
 
 ```bash
-node tests/selftest.js   # 174 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步/自动最高画质/AIGC声明与直播兜底/休息提醒文案判定/全屏清屏样式
+node tests/selftest.js   # 173 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步/自动最高画质/AIGC声明与直播兜底/休息提醒文案判定/全屏清屏样式
 node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存、responseType=json、统计
 ```
 
 ## 版本
 
+**2.3.5**：
+- 修复全屏 + 清屏时右侧合集/评论面板先变黑约 2 秒才消失：隐藏规则去掉 `:not(:has(video))` 例外，仍跳过轮播轨道
+- 自测 173 项、hook 测试 15 项全过；搜索页弹层（全屏+面板→清屏，含预览 video 的面板分支立即隐藏）、首页评论面板→清屏→全屏均实测通过
+
 **2.3.4**：
-- 修复搜索页视频弹层先清屏再点全屏直接黑屏：全屏隐藏规则不再隐藏轮播轨道里的空 slide（避免 `translateY` 错位），也不再隐藏含 `<video>` 的分支；`.dy-fs-fill` 只给窄于视口的祖先打标
+- 修复搜索页视频弹层先清屏再点全屏直接黑屏：全屏隐藏规则不再隐藏轮播轨道里的空 slide（避免 `translateY` 错位）；`.dy-fs-fill` 只给窄于视口的祖先打标
 - 自测 174 项、hook 测试 15 项全过；首页推荐（评论面板→清屏→全屏）、搜索页弹层（合集面板→清屏→全屏）实测通过
 
 **2.3.3**：
