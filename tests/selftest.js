@@ -436,9 +436,13 @@ async function runV2Tests() {
   ok("清屏样式：视频容器铺满窗口、video contain 适配屏幕", CSS.includes(".xg-video-container{width:100vw !important;height:100vh !important;") && CSS.includes(".xg-video-container video{width:100% !important;height:100% !important;") && CSS.includes("object-fit:contain !important"));
   ok("清屏样式：不隐藏弹幕层 .danmu", !/\.danmu[^-a-zA-Z]/.test(CSS));
   ok("清屏样式：隐藏与播放器同级的浮层（返回按钮/搜索胶囊），播放器本身除外", CSS.includes(":has(> .basePlayerContainer.immersive-player-switch-on.xgplayer-is-fullscreen) > :not(.basePlayerContainer)") && CSS.includes(":fullscreen :has(> .basePlayerContainer.immersive-player-switch-on) > :not(.basePlayerContainer){display:none !important;}"));
-  ok("清屏样式：沿祖先链隐藏不含播放器的兄弟分支（搜索弹层关闭按钮等）", CSS.includes(":fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}"));
+  ok("清屏样式：沿祖先链隐藏不含播放器的兄弟分支（搜索弹层关闭按钮等）", CSS.includes(":fullscreen :has(.basePlayerContainer.immersive-player-switch-on):not(:has(> .dySwiperSlide)) > *:not(:has(.basePlayerContainer)):not(:has(video)):not(.basePlayerContainer){display:none !important;}"));
   // ---- v2.3.3：先清屏再全屏时祖先容器仍窄，需一并撑满视口 ----
   ok("清屏样式：提供 .dy-fs-fill 撑满规则（先清屏再全屏右侧黑边，按需生效）", CSS.includes(".dy-fs-fill{width:100vw !important;max-width:100vw !important;}"));
   ok("清屏样式：导出 fsFillSync 且无全屏时不打标（安全返回）", typeof API.fsFillSync === "function" && (function () { API.fsFillSync(); return true; })());
+  // ---- v2.3.4：隐藏规则不能动竖排轮播轨道的 slide，否则 translateY 错位黑屏 ----
+  ok("清屏样式：隐藏规则跳过轮播轨道（直接子元素为 .dySwiperSlide 的容器）", CSS.includes(":not(:has(> .dySwiperSlide)) > *:not(:has(.basePlayerContainer))"));
+  ok("清屏样式：隐藏规则不隐藏含 <video> 的分支", CSS.includes(":not(:has(.basePlayerContainer)):not(:has(video)):not(.basePlayerContainer)"));
+  ok("清屏样式：fsFillSync 只给窄于视口的祖先打 .dy-fs-fill", code.includes('if (node.getBoundingClientRect().width < win.innerWidth - 2) node.classList.add("dy-fs-fill");'));
 
 }

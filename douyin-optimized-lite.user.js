@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.3
+// @version      2.3.4
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,12 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.4：
+ *   - 搜索页视频弹层先清屏再点全屏直接黑屏：v2.3.2 的逐层隐藏规则把竖排轮播轨道里尚未挂载播放器的空 slide
+ *     也设成了 display:none，轮播位移（translateY）按原高度计算，当前画面被移出视口只剩黑屏。
+ *     隐藏规则跳过轮播轨道（直接子元素为 .dySwiperSlide 的容器），且不再隐藏含 <video> 的分支；
+ *     全屏撑满 .dy-fs-fill 只给确实窄于视口的祖先打标，不再动轮播轨道本身。
  *
  * v2.3.3：
  *   - 先点「清屏」再点「全屏」时，播放器祖先容器仍停留在侧边面板（评论/合集）打开时的窄宽度，
@@ -134,7 +140,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.3"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.4"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1545,7 +1551,10 @@
     // v2.3.2：搜索页视频弹层（modal_id）等布局里，左上角关闭/返回按钮、搜索条等浮层与播放器不在同一个父级，
     // 而是挂在全屏元素下更深层的兄弟分支里。这里从全屏元素开始，沿播放器祖先链逐层隐藏「不含播放器」的兄弟子树，
     // 只保留播放器所在分支（弹幕层在播放器内部，不受影响）。仅在原生全屏（:fullscreen）+ 清屏开启时生效。
-    css += ":fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}";
+    // v2.3.4：跳过竖排轮播轨道（直接子元素为 .dySwiperSlide 的容器）——轨道里未挂载播放器的空 slide 不能被隐藏，
+    // 否则轨道布局高度变化、站点按原高度算出的 translateY 会把当前画面移出视口（点全屏直接黑屏）；
+    // 同时不隐藏含 <video> 的分支，避免误伤尚未包进 .basePlayerContainer 的播放器。
+    css += ":fullscreen :has(.basePlayerContainer.immersive-player-switch-on):not(:has(> .dySwiperSlide)) > *:not(:has(.basePlayerContainer)):not(:has(video)):not(.basePlayerContainer){display:none !important;}";
     // v2.3.3：先开「清屏」再进全屏时，站点不会重新计算布局，播放器的父容器仍是侧边面板（评论/合集）打开时的
     // 窄宽度（如 1305px）且 overflow:hidden，v2.3.0 把 .xg-video-container 撑到 100vw 后右侧被父容器裁掉，
     // 于是画面左移、右边留一条黑边。修复按需进行：由 fsFillSync() 测到播放器确实比视口窄时，
@@ -1575,9 +1584,11 @@
       if (fsFillMarked === player && player.classList.contains("dy-fs-fill")) return;
       if (fsFillMarked && fsFillMarked !== player) fsFillClear();
       if (player.getBoundingClientRect().width >= win.innerWidth - 2) return;
+      // v2.3.4：只给确实窄于视口的祖先打标（通常就是 basePlayerContainer / slider-video / playerContainer 三层），
+      // 已经满宽的轮播轨道、slide 等不再改动，避免干扰站点的轮播位移计算。
       var node = player;
       while (node && node !== fe) {
-        node.classList.add("dy-fs-fill");
+        if (node.getBoundingClientRect().width < win.innerWidth - 2) node.classList.add("dy-fs-fill");
         node = node.parentElement;
       }
       fsFillMarked = player;
