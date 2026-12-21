@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.6
+// @version      2.3.7
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,13 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.7：
+ *   - 首页推荐（抖音精选）/ 推荐 feed 页面整体上移约 20px、第一行弹幕被顶部搜索栏/头部遮挡、底部控制条上移留下黑边：
+ *     #dy-rf-toast 的样式原本写在设置面板的 <style> 里，面板没打开过时 toast 元素没有任何样式（position:static，
+ *     18px 高的块挂在 body 末尾、落在视口下方），把页面可滚动高度多撑出约 20px；feed 页 body 可滚动，滚轮一滚
+ *     整列内容就上移 20px（头部是 fixed，盖住弹幕顶部），同时出现滚动条挤压布局宽度。
+ *     现在 toast 样式拆成 TOAST_CSS，首次 showToast 时单独注入 <style id="dy-rf-toast-style">，不依赖设置面板。
  *
  * v2.3.6：
  *   - 全屏 + 清屏时右侧合集/评论面板仍先变黑约 2 秒才消失：CSS 的兄弟分支隐藏规则只看分支里有没有播放器/视频，
@@ -151,7 +158,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.6"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.7"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -2019,6 +2026,17 @@
   }
   function el(id) { return doc.getElementById(id); }
 
+  // v2.3.7：toast 样式必须独立于设置面板注入：面板没打开过时 toast 若没有样式，会以 position:static 的块挂在 body 末尾
+  // （视口下方约 20px），把页面可滚动高度撑大，首页 feed 一滚动整列内容就上移、弹幕被头部遮住。
+  var TOAST_CSS = "#dy-rf-toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1f2329;color:#fff;padding:9px 18px;border-radius:6px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none;opacity:0;transition:opacity .18s;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif}" +
+    "\n#dy-rf-toast.show{opacity:1}";
+  function ensureToastStyle() {
+    if (el("dy-rf-toast-style")) return;
+    var s = doc.createElement("style");
+    s.id = "dy-rf-toast-style";
+    s.textContent = TOAST_CSS;
+    (doc.head || doc.documentElement).appendChild(s);
+  }
   var CSS = [
     "#dy-rf-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2147483647;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;pointer-events:auto}",
     "#dy-rf-panel{width:min(860px,94vw);max-height:88vh;background:#fff;color:#222;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;font-size:13px}",
@@ -2051,14 +2069,14 @@
     "#dy-rf-panel details{margin-top:14px;color:#4e5969;font-size:12px;line-height:1.7}",
     "#dy-rf-panel code{background:#f2f3f5;padding:1px 4px;border-radius:3px;font-family:ui-monospace,Consolas,monospace}",
     "#dy-rf-form{display:none;border:1px solid #e5e6eb;border-radius:6px;padding:14px;margin:12px 0;background:#fafbfc}",
-    "#dy-rf-toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1f2329;color:#fff;padding:9px 18px;border-radius:6px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none;opacity:0;transition:opacity .18s;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif}",
-    "#dy-rf-toast.show{opacity:1}"
+    TOAST_CSS
   ].join("\n");
 
   /* ---------------- Toast ---------------- */
 
   var toastTimer = null;
   function showToast(msg) {
+    ensureToastStyle();
     var t = el("dy-rf-toast");
     if (!t) {
       t = doc.createElement("div");
@@ -3192,6 +3210,8 @@
       isAigcDeclarationText: isAigcDeclarationText,
       isRestReminderText: isRestReminderText,
       STYLE_TWEAKS_CSS: STYLE_TWEAKS_CSS,
+      TOAST_CSS: TOAST_CSS,
+      showToast: showToast,
       fsFillSync: fsFillSync,
       fsHideSync: fsHideSync,
       restGuardScan: restGuardScan,

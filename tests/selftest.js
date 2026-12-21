@@ -446,4 +446,9 @@ async function runV2Tests() {
   ok("清屏样式：隐藏规则按子元素排除轮播 slide（.dySwiperSlide 不被隐藏）", CSS.includes("> *:not(.dySwiperSlide):not(:has(.basePlayerContainer)):not(.basePlayerContainer)"));
   ok("清屏样式：fsFillSync 只给窄于视口的祖先打 .dy-fs-fill", code.includes('if (node.getBoundingClientRect().width < win.innerWidth - 2) node.classList.add("dy-fs-fill");'));
 
+  // ---- v2.3.7：toast 样式独立注入，不依赖设置面板（否则首页 feed 会被撑出约 20px 可滚动高度，滚轮一滚内容上移、弹幕被头部遮挡） ----
+  ok("v2.3.7：toast 样式独立导出且为 fixed 定位（不占文档流高度）", typeof API.TOAST_CSS === "string" && API.TOAST_CSS.includes("#dy-rf-toast{position:fixed;") && API.TOAST_CSS.includes("#dy-rf-toast.show{opacity:1}"));
+  ok("v2.3.7：showToast 先注入独立样式 #dy-rf-toast-style 再创建 toast", typeof API.showToast === "function" && code.includes('if (el("dy-rf-toast-style")) return;') && code.includes('s.id = "dy-rf-toast-style";') && /function showToast\(msg\) \{\s*ensureToastStyle\(\);\s*var t = el\("dy-rf-toast"\);/.test(code));
+  ok("v2.3.7：面板 CSS 数组复用 TOAST_CSS（不再各写一份）", /\n    TOAST_CSS\r?\n  \]\.join\("\\n"\);/.test(code));
+
 }
