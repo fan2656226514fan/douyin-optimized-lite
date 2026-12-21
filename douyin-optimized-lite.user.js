@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.2
+// @version      2.3.3
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.3：
+ *   - 先点「清屏」再点「全屏」时，播放器祖先容器仍停留在侧边面板（评论/合集）打开时的窄宽度，
+ *     会把铺满窗口的视频右侧裁掉、露出一条黑边。全屏 + 清屏时把播放器自身及祖先链一并撑满视口。
  *
  * v2.3.2：
  *   - 全屏 + 清屏时沿播放器祖先链逐层隐藏不含播放器的兄弟分支：修复搜索页视频弹层（modal_id）全屏清屏后
@@ -130,7 +134,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.2"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.3"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1542,9 +1546,53 @@
     // 而是挂在全屏元素下更深层的兄弟分支里。这里从全屏元素开始，沿播放器祖先链逐层隐藏「不含播放器」的兄弟子树，
     // 只保留播放器所在分支（弹幕层在播放器内部，不受影响）。仅在原生全屏（:fullscreen）+ 清屏开启时生效。
     css += ":fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}";
+    // v2.3.3：先开「清屏」再进全屏时，站点不会重新计算布局，播放器的父容器仍是侧边面板（评论/合集）打开时的
+    // 窄宽度（如 1305px）且 overflow:hidden，v2.3.0 把 .xg-video-container 撑到 100vw 后右侧被父容器裁掉，
+    // 于是画面左移、右边留一条黑边。修复按需进行：由 fsFillSync() 测到播放器确实比视口窄时，
+    // 才给播放器及其祖先链打上 .dy-fs-fill（宽度撑满），避免影响本身就满宽的正常布局（搜索弹层等）。
+    css += ".dy-fs-fill{width:100vw !important;max-width:100vw !important;}";
     return css;
   })();
   var styleTweakRetry = 0;
+  // v2.3.3：先清屏再全屏时站点不重排布局，播放器父容器仍停在侧边面板打开时的窄宽度，overflow:hidden 会把
+  // 铺满的视频右侧裁掉。这里在全屏 + 清屏状态下实测播放器宽度：确实比视口窄时，才给播放器及其祖先链
+  // （一直到全屏元素为止）打上 .dy-fs-fill 把它们撑满；正常满宽的布局（搜索弹层等）不受影响。
+  var fsFillMarked = null; // 已处理过的播放器：打标后自身宽度就变成满宽了，不能再用宽度判断是否该清标记
+  function fsFillClear() {
+    var marked = doc.querySelectorAll(".dy-fs-fill");
+    for (var i = 0; i < marked.length; i++) marked[i].classList.remove("dy-fs-fill");
+    fsFillMarked = null;
+  }
+  function fsFillSync() {
+    try {
+      var fe = doc.fullscreenElement;
+      var player = doc.querySelector(".basePlayerContainer.immersive-player-switch-on");
+      if (!fe || !player || !fe.contains(player)) {
+        if (fsFillMarked) fsFillClear();
+        return;
+      }
+      // 已经处理过、且标记还在（站点没重渲染把 class 冲掉）：保持现状
+      if (fsFillMarked === player && player.classList.contains("dy-fs-fill")) return;
+      if (fsFillMarked && fsFillMarked !== player) fsFillClear();
+      if (player.getBoundingClientRect().width >= win.innerWidth - 2) return;
+      var node = player;
+      while (node && node !== fe) {
+        node.classList.add("dy-fs-fill");
+        node = node.parentElement;
+      }
+      fsFillMarked = player;
+    } catch (e) {}
+  }
+  function installFsFill() {
+    try {
+      doc.addEventListener("fullscreenchange", function () {
+        setTimeout(fsFillSync, 60);
+        setTimeout(fsFillSync, 400);
+      }, true);
+      // 清屏开关只改 class，没有事件可监听；轻量轮询兜底（1 秒一次，开销可忽略）
+      setInterval(fsFillSync, 1000);
+    } catch (e) {}
+  }
   function installStyleTweaks() {
     try {
       if (el("dy-rf-style-tweaks")) return;
@@ -2923,6 +2971,7 @@
       } catch (e) {}
       initQuality();
       installStyleTweaks();
+      installFsFill();
       installRestGuard();
       installFetchHook();
       installXHRHook();
@@ -3051,6 +3100,7 @@
       isAigcDeclarationText: isAigcDeclarationText,
       isRestReminderText: isRestReminderText,
       STYLE_TWEAKS_CSS: STYLE_TWEAKS_CSS,
+      fsFillSync: fsFillSync,
       restGuardScan: restGuardScan,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,
