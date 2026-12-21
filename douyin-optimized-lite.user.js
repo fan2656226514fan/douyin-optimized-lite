@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.5
+// @version      2.3.6
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -59,6 +59,12 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.6：
+ *   - 全屏 + 清屏时右侧合集/评论面板仍先变黑约 2 秒才消失：CSS 的兄弟分支隐藏规则只看分支里有没有播放器/视频，
+ *     面板分支一旦自带预览播放器或挂在轨道下非 slide 位置就会漏掉，改由站点自己的收起动画处理。
+ *     除把 CSS 规则改为按子元素排除 .dySwiperSlide 外，新增 fsHideSync()：全屏 + 清屏时从当前播放器沿祖先链
+ *     逐层把「不含当前播放器且不是 .dySwiperSlide」的兄弟分支直接打 .dy-fs-hide（display:none），点清屏/按 J 立即同步。
  *
  * v2.3.5：
  *   - 全屏 + 清屏时右侧合集/评论面板不立即消失、先变黑约 2 秒才消失：v2.3.4 给隐藏规则加的 :not(:has(video))
@@ -145,7 +151,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.5"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.6"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -1556,16 +1562,19 @@
     // v2.3.2：搜索页视频弹层（modal_id）等布局里，左上角关闭/返回按钮、搜索条等浮层与播放器不在同一个父级，
     // 而是挂在全屏元素下更深层的兄弟分支里。这里从全屏元素开始，沿播放器祖先链逐层隐藏「不含播放器」的兄弟子树，
     // 只保留播放器所在分支（弹幕层在播放器内部，不受影响）。仅在原生全屏（:fullscreen）+ 清屏开启时生效。
-    // v2.3.4：跳过竖排轮播轨道（直接子元素为 .dySwiperSlide 的容器）——轨道里未挂载播放器的空 slide 不能被隐藏，
-    // 否则轨道布局高度变化、站点按原高度算出的 translateY 会把当前画面移出视口（点全屏直接黑屏）。
+    // v2.3.4：轮播轨道里未挂载播放器的空 slide 不能被隐藏，否则轨道布局高度变化、站点按原高度算出的
+    // translateY 会把当前画面移出视口（点全屏直接黑屏）。
     // v2.3.5：不加 :not(:has(video)) 例外——播放器分支本身含 .basePlayerContainer 不会被隐藏；
     // 若放过含预览 <video> 的合集/评论面板分支，会改由站点自己的收起动画处理（先变黑约 2 秒再消失）。
-    css += ":fullscreen :has(.basePlayerContainer.immersive-player-switch-on):not(:has(> .dySwiperSlide)) > *:not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}";
+    // v2.3.6：改为按子元素排除 .dySwiperSlide（不再整条轨道跳过）——slide 不动，轨道下挂的非 slide 面板照常隐藏。
+    css += ":fullscreen :has(.basePlayerContainer.immersive-player-switch-on) > *:not(.dySwiperSlide):not(:has(.basePlayerContainer)):not(.basePlayerContainer){display:none !important;}";
     // v2.3.3：先开「清屏」再进全屏时，站点不会重新计算布局，播放器的父容器仍是侧边面板（评论/合集）打开时的
     // 窄宽度（如 1305px）且 overflow:hidden，v2.3.0 把 .xg-video-container 撑到 100vw 后右侧被父容器裁掉，
     // 于是画面左移、右边留一条黑边。修复按需进行：由 fsFillSync() 测到播放器确实比视口窄时，
     // 才给播放器及其祖先链打上 .dy-fs-fill（宽度撑满），避免影响本身就满宽的正常布局（搜索弹层等）。
     css += ".dy-fs-fill{width:100vw !important;max-width:100vw !important;}";
+    // v2.3.6：JS 精确隐藏的兄弟分支（不含当前播放器、不是轮播 slide）
+    css += ".dy-fs-hide{display:none !important;}";
     return css;
   })();
   var styleTweakRetry = 0;
@@ -1600,14 +1609,80 @@
       fsFillMarked = player;
     } catch (e) {}
   }
+  // v2.3.6：全屏 + 清屏时，从当前播放器沿祖先链逐层隐藏「不含当前播放器且不是 .dySwiperSlide」的兄弟分支。
+  // 比 CSS 的 :has(.basePlayerContainer)/:has(video) 判定更准：面板分支即使自带预览播放器/视频也会立即隐藏，
+  // 不再交给站点自己的收起动画（先变黑约 2 秒再消失）；轮播 slide 一律不动，避免 translateY 错位黑屏。
+  var fsHideSet = [];
+  function fsHideClear() {
+    for (var i = 0; i < fsHideSet.length; i++) {
+      try { fsHideSet[i].classList.remove("dy-fs-hide"); } catch (e) {}
+    }
+    fsHideSet = [];
+  }
+  function fsHideSync() {
+    try {
+      var fe = doc.fullscreenElement;
+      var player = doc.querySelector(".basePlayerContainer.immersive-player-switch-on");
+      if (!fe || !player || !fe.contains(player)) {
+        if (fsHideSet.length) fsHideClear();
+        return;
+      }
+      var want = [];
+      var node = player;
+      while (node && node !== fe) {
+        var parent = node.parentElement;
+        if (!parent) break;
+        var kids = parent.children;
+        for (var i = 0; i < kids.length; i++) {
+          var k = kids[i];
+          if (k === node) continue;
+          if (k.classList && k.classList.contains("dySwiperSlide")) continue;
+          want.push(k);
+        }
+        node = parent;
+      }
+      for (var j = 0; j < fsHideSet.length; j++) {
+        if (want.indexOf(fsHideSet[j]) < 0) {
+          try { fsHideSet[j].classList.remove("dy-fs-hide"); } catch (e) {}
+        }
+      }
+      for (var m = 0; m < want.length; m++) {
+        if (!want[m].classList.contains("dy-fs-hide")) want[m].classList.add("dy-fs-hide");
+      }
+      fsHideSet = want;
+    } catch (e) {}
+  }
+  function fsSyncAll() {
+    fsFillSync();
+    fsHideSync();
+  }
   function installFsFill() {
     try {
       doc.addEventListener("fullscreenchange", function () {
-        setTimeout(fsFillSync, 60);
-        setTimeout(fsFillSync, 400);
+        setTimeout(fsSyncAll, 60);
+        setTimeout(fsSyncAll, 400);
+      }, true);
+      // 清屏开关只改 class：点清屏按钮 / 按 J / Esc 后立即补几次同步，1 秒轮询兜底
+      doc.addEventListener("click", function (e) {
+        try {
+          var t = e.target;
+          if (t && t.closest && t.closest(".xgplayer-immersive-switch-setting")) {
+            fsSyncAll();
+            setTimeout(fsSyncAll, 80);
+            setTimeout(fsSyncAll, 300);
+          }
+        } catch (err) {}
+      }, true);
+      doc.addEventListener("keydown", function (e) {
+        var key = e && e.key;
+        if (key === "j" || key === "J" || key === "Escape") {
+          fsSyncAll();
+          setTimeout(fsSyncAll, 80);
+          setTimeout(fsSyncAll, 300);
+        }
       }, true);
       // 清屏开关只改 class，没有事件可监听；轻量轮询兜底（1 秒一次，开销可忽略）
-      setInterval(fsFillSync, 1000);
+      setInterval(fsSyncAll, 1000);
     } catch (e) {}
   }
   function installStyleTweaks() {
@@ -3118,6 +3193,7 @@
       isRestReminderText: isRestReminderText,
       STYLE_TWEAKS_CSS: STYLE_TWEAKS_CSS,
       fsFillSync: fsFillSync,
+      fsHideSync: fsHideSync,
       restGuardScan: restGuardScan,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,
