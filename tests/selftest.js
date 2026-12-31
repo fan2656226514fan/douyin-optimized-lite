@@ -373,6 +373,35 @@ async function runV2Tests() {
   ok("远程拉取失败返回 null 且不破坏本地规则", failRes === null && store["dy-video-filter-rule"][0].uuid === "r1");
   win.fetch = origFetch;
 
+  // 脚本猫兼容：优先 GM_xmlhttpRequest（不受页面 CSP 限制），失败回退页面 fetch
+  const goodRemote2 = JSON.stringify([{ enable: true, uuid: "r2", data: { scope: ["all"], ruleName: ["desc"], ruleValue: "脚本猫", isFunctionHandler: false }, dynamicData: [] }]);
+  let gmCalls = 0, gmMode = "ok", gmCompleted = 0;
+  sandbox.GM_xmlhttpRequest = function (opt) {
+    gmCalls++;
+    setTimeout(function () {
+      gmCompleted++;
+      if (gmMode === "ok") opt.onload({ status: 200, responseText: goodRemote2 });
+      else if (gmMode === "403") opt.onload({ status: 403, responseText: "" });
+      else opt.onerror();
+    }, 0);
+  };
+  let pageCalls = 0;
+  win.fetch = function () { pageCalls++; return Promise.resolve({ ok: true, text: function () { return Promise.resolve(goodRemote2); } }); };
+  store["dy-video-filter-rule"] = [{ enable: true, uuid: "old2", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }];
+  store["dy-refactor-rules-sync-time"] = 0;
+  const gmSynced = await API.syncRulesNow(false);
+  ok("GM_xmlhttpRequest 优先用于规则同步", !!gmSynced && gmCalls >= 1 && gmCompleted >= 1 && pageCalls === 0 && store["dy-video-filter-rule"][0].uuid === "r2", { gmCalls, gmCompleted, pageCalls });
+  gmMode = "error"; gmCalls = 0; pageCalls = 0;
+  API.saveRules([{ enable: true, uuid: "old3", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }]);
+  const fbSynced = await API.syncRulesNow(false);
+  ok("GM_xmlhttpRequest 失败时回退页面 fetch", !!fbSynced && gmCalls >= 1 && pageCalls >= 1 && store["dy-video-filter-rule"][0].uuid === "r2", { gmCalls, pageCalls, synced: !!fbSynced, uuid: store["dy-video-filter-rule"][0].uuid });
+  gmMode = "403"; gmCalls = 0; pageCalls = 0;
+  API.saveRules([{ enable: true, uuid: "old4", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }]);
+  const fb403 = await API.syncRulesNow(false);
+  ok("GM_xmlhttpRequest 非 2xx 时回退页面 fetch", !!fb403 && pageCalls >= 1 && store["dy-video-filter-rule"][0].uuid === "r2", { gmCalls, pageCalls });
+  delete sandbox.GM_xmlhttpRequest;
+  win.fetch = origFetch;
+
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");
   ok("guessGearTypeFromText 仍可用于自动画质菜单识别", API.guessGearTypeFromText("高清 1080P") === 1 && API.guessGearTypeFromText("超清 4K") === -2);

@@ -11,9 +11,14 @@
 
 ## 安装
 
-1. 安装 [TamperMonkey](https://www.tampermonkey.net/) / ScriptCat / ViolentMonkey
+1. 安装 [TamperMonkey](https://www.tampermonkey.net/) / [脚本猫 ScriptCat](https://scriptcat.org/) / ViolentMonkey
 2. 新建脚本，粘贴 [`douyin-optimized-lite.user.js`](douyin-optimized-lite.user.js) 全文保存（或通过 Raw 链接安装）
-3. 打开 [douyin.com](https://www.douyin.com/)，油猴菜单 →「抖音优化：设置」
+3. 打开 [douyin.com](https://www.douyin.com/)，油猴菜单 →「抖音优化：设置」（脚本猫在扩展弹窗 / 页面右键菜单的脚本菜单里）
+
+**脚本猫 / 油猴兼容说明**
+- 同一份 `.user.js` 同时兼容油猴与脚本猫，`@name` / `@namespace` / 存储键与旧版一致，覆盖安装不丢设置和规则。
+- 远程规则同步优先用 `GM_xmlhttpRequest`（`@connect raw.githubusercontent.com`、`cdn.jsdelivr.net`），不依赖页面 `fetch`、不受抖音 CSP 影响；脚本猫/油猴首次更新权限时点允许即可，失败会自动回退页面 `fetch`。
+- 关键日志除页面控制台外同步写入脚本猫「日志」页（`@grant GM_log`），便于排查；过滤开关刷新前会等存储写入完成（`GM.setValue`），避免异步存储丢写。
 
 ## 功能说明
 
@@ -125,11 +130,17 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 ## 开发与测试
 
 ```bash
-node tests/selftest.js   # 179 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步/自动最高画质/AIGC声明与直播兜底/休息提醒文案判定/全屏清屏样式/toast 样式独立注入/自动画质不弹提示
+node tests/selftest.js   # 182 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步（含脚本猫 GM_xmlhttpRequest 优先与回退）/自动最高画质/AIGC声明与直播兜底/休息提醒文案判定/全屏清屏样式/toast 样式独立注入/自动画质不弹提示
 node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存、responseType=json、统计
 ```
 
 ## 版本
+
+**2.3.9**（脚本猫兼容适配，油猴继续可用）：
+- 远程规则同步优先 `GM_xmlhttpRequest`（新增 `@connect raw.githubusercontent.com` / `cdn.jsdelivr.net`），失败回退页面 `fetch`
+- 新增 `@grant GM_log`：日志同步写入脚本猫「日志」页；过滤开关改为等 `GM.setValue` 落盘后再刷新页面
+- 脚本猫菜单回调注入 `MouseEvent` / `GM_unregisterMenuCommand(id)` 已兼容（面板入口只接受合法页签名）
+- 自测 182 项（新增 GM_xmlhttpRequest 优先、失败回退、非 2xx 回退 3 项）、hook 测试 15 项全过；`scriptcat-userscript` 静态检查 `ok`
 
 **2.3.8**：
 - 去掉自动画质切换/降级时的页面 toast（「已自动切换到 超清 4K」「高画质加载超时，已自动降到 …」不再弹在顶部搜索框位置），切换与降级仍记日志并在设置面板显示

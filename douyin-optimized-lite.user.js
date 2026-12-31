@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.8
+// @version      2.3.9
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -16,7 +16,11 @@
 // @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
+// @grant        GM_xmlhttpRequest
+// @grant        GM_log
 // @grant        unsafeWindow
+// @connect      raw.githubusercontent.com
+// @connect      cdn.jsdelivr.net
 // @run-at       document-start
 // ==/UserScript==
 
@@ -59,6 +63,13 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.9（脚本猫兼容适配）：
+ *   - 远程规则同步优先走 GM_xmlhttpRequest（声明 @connect raw.githubusercontent.com / cdn.jsdelivr.net），
+ *     不依赖页面 fetch，不受抖音页面 CSP / 跨域限制影响；失败时自动回退页面 fetch。
+ *   - 新增 @grant GM_log：关键日志同步写入脚本猫「日志」页（sctl logs 可见），页面控制台输出保持不变。
+ *   - 切换过滤器开关后等 GM.setValue Promise 落盘再刷新页面，避免脚本猫异步存储丢写。
+ *   - 兼容脚本猫菜单回调注入 MouseEvent（openPanel 只接受合法页签名）与 GM_unregisterMenuCommand(id)。
  *
  * v2.3.8：
  *   - 去掉自动画质切换时的页面提示（「已自动切换到 超清 4K」等，弹在顶部搜索框位置挡住搜索栏），
@@ -162,7 +173,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.8"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.9"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -192,15 +203,50 @@
       console.warn(LOG + "GM_setValue 失败", key, e);
     }
   }
-  function log() {
+  /**
+   * 脚本猫的存储写入是异步的：写完再回调（用于「改完设置立刻刷新页面」）。
+   * 有 GM.setValue（Promise 版）时等它落盘；其他管理器退回同步 GM_setValue 后直接回调。
+   */
+  function svThen(key, val, done) {
+    var finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      try { if (typeof done === "function") done(); } catch (e) {}
+    }
     try {
-      console.log.apply(console, [LOG].concat([].slice.call(arguments)));
+      if (typeof GM !== "undefined" && GM && typeof GM.setValue === "function") {
+        var p = GM.setValue(key, val);
+        if (p && typeof p.then === "function") { p.then(finish, finish); return; }
+      }
+    } catch (e) {}
+    sv(key, val);
+    finish();
+  }
+  /** 同步镜像到脚本猫「日志」页（sctl logs 也能看到）；其他管理器无 GM_log 时静默跳过 */
+  function gmLog(args, level) {
+    try {
+      if (typeof GM_log !== "function") return;
+      var parts = [];
+      for (var i = 0; i < args.length; i++) {
+        var a = args[i];
+        if (a instanceof Error) parts.push(a.message || String(a));
+        else if (typeof a === "object" && a !== null) {
+          try { parts.push(JSON.stringify(a)); } catch (e) { parts.push(String(a)); }
+        } else parts.push(String(a));
+      }
+      GM_log(LOG + parts.join(" "), level);
     } catch (e) {}
   }
+  function log() {
+    var args = [].slice.call(arguments);
+    try { console.log.apply(console, [LOG].concat(args)); } catch (e) {}
+    gmLog(args, "info");
+  }
   function warn() {
-    try {
-      console.warn.apply(console, [LOG].concat([].slice.call(arguments)));
-    } catch (e) {}
+    var args = [].slice.call(arguments);
+    try { console.warn.apply(console, [LOG].concat(args)); } catch (e) {}
+    gmLog(args, "warn");
   }
 
   /* --- 屏蔽统计（v1.0.5）：按规则累计移除数，GM 持久化 --- */
@@ -1233,7 +1279,7 @@
 
   /* --- 规则自动同步：从仓库 main 拉取规则 JSON，按哈希比对后替换本地规则 --- */
 
-  // 远程规则地址：优先 raw.githubusercontent（最新），失败时回退 jsDelivr 镜像
+  // 远程规则地址：优先 raw.githubusercontent（最新），失败时回退 jsDelivr 镜像；抓取走 GM_xmlhttpRequest（@connect 已声明）
   var RULES_SYNC_URLS = [
     "https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/rules/%E6%8A%96%E9%9F%B3%E4%BC%98%E5%8C%96-%E8%A7%86%E9%A2%91%E8%BF%87%E6%BB%A4%E8%A7%84%E5%88%99.json",
     "https://cdn.jsdelivr.net/gh/fan2656226514fan/douyin-optimized-lite@main/rules/%E6%8A%96%E9%9F%B3%E4%BC%98%E5%8C%96-%E8%A7%86%E9%A2%91%E8%BF%87%E6%BB%A4%E8%A7%84%E5%88%99.json"
@@ -1280,17 +1326,52 @@
     }
   }
 
-  function fetchRulesText(url) {
+  /**
+   * 脚本猫 / 油猴优先用 GM_xmlhttpRequest 拉远程规则：
+   * 不走页面 CSP（connect-src）且不携带站点 Cookie；请求域名已在 @connect 声明。
+   * 旧版环境无 GM_xmlhttpRequest、被拒绝或超时时回退到页面 fetch。
+   */
+  function fetchRulesTextGM(url) {
+    return new Promise(function (resolve) {
+      try {
+        if (typeof GM_xmlhttpRequest !== "function") return resolve(null);
+        var done = false;
+        function finish(t) { if (done) return; done = true; resolve(t || null); }
+        GM_xmlhttpRequest({
+          method: "GET",
+          url: url,
+          timeout: 15000,
+          nocache: true,
+          headers: { "Accept": "application/json, text/plain, */*" },
+          onload: function (res) {
+            if (res && res.status >= 200 && res.status < 300 && typeof res.responseText === "string" && res.responseText) finish(res.responseText);
+            else finish(null);
+          },
+          onerror: function () { finish(null); },
+          ontimeout: function () { finish(null); },
+          onabort: function () { finish(null); }
+        });
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  function fetchRulesTextPage(url) {
     try {
       var f = (win && typeof win.fetch === "function") ? win.fetch : (typeof fetch === "function" ? fetch : null);
       if (!f) return Promise.resolve(null);
-      return f.call(win, url, { cache: "no-store", credentials: "omit" }).then(function (r) {
+      return Promise.resolve(f.call(win, url, { cache: "no-store", credentials: "omit" })).then(function (r) {
         if (!r || r.ok === false) return null;
         return r.text();
       }).catch(function () { return null; });
     } catch (e) {
       return Promise.resolve(null);
     }
+  }
+
+  function fetchRulesText(url) {
+    return fetchRulesTextGM(url).then(function (t) {
+      return t ? t : fetchRulesTextPage(url);
+    });
   }
 
   function fetchRulesFromAny() {
@@ -3101,7 +3182,12 @@
         try {
           menuToggleId = GM_registerMenuCommand(menuToggleLabel(), function () {
             var next = !filterEnabled();
-            sv(KEY.filterEnable, next);
+            svThen(KEY.filterEnable, next, function () {
+              // 自动刷新页面使新状态对当前已加载的视频流立即生效（等存储落盘后再刷新，避免脚本猫丢写）
+              setTimeout(function () {
+                try { win.location.reload(); } catch (e) { warn("刷新失败", e); }
+              }, 300);
+            });
             showToast((next ? "视频过滤器已启用" : "视频过滤器已禁用") + "，1秒后自动刷新页面…");
             log("视频过滤器已" + (next ? "启用" : "禁用"));
             registerToggleMenu(); // 刷新菜单文本
@@ -3110,10 +3196,6 @@
               draftFilterEnable = next;
               renderFilterTab();
             }
-            // 自动刷新页面使新状态对当前已加载的视频流立即生效
-            setTimeout(function () {
-              try { win.location.reload(); } catch (e) { warn("刷新失败", e); }
-            }, 1000);
           });
         } catch (e) {
           warn("菜单注册失败", e);
