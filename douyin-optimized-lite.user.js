@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.4.4
+// @version      2.4.6
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,18 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.4.6（跳过提醒加「撤销跳过」）：
+ *   - 跳过营销章节的提示框现在是「已跳过营销章节 [撤销跳过]」，显示 5 秒；点撤销会回到跳过前
+ *     的播放位置，并把该视频+章节标记为 60 秒内不再自动重跳（避免撤销后立刻又被跳走）。
+ *
+ * v2.4.5（修复营销章节误跳非广告片段）：
+ *   - 根因：chapterResolveRecord 里「按视频时长唯一匹配」会把没有章节数据的视频误关联到另一条
+ *     时长相近视频的营销章节记录，导致播放别的视频时误跳（如 7723855157268524251，分享页
+ *     chapter_list 为空仍被跳走）。
+ *   - 现仅允许精确 aweme_id（卡片 data-e2e-vid / 当前播放容器 / 页面 /video/<id> / 播放 URL 的
+ *     video_id）或无 id 时播放地址 path 精确匹配；拿到 id 却没有该视频记录则直接不跳，
+ *     彻底移除时长兜底与宽泛祖先/链接 id 扫描，宁可不跳也不误跳。
  *
  * v2.4.4（所有用户主页不过滤 + 自动画质默认关闭）：
  *   - 用户主页列表（xhr-userHome，含所有作者，不只特定主页）彻底跳过响应过滤与重写，页面加载与原生一致；
@@ -220,7 +232,7 @@
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.4.4"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.4.6"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2027,6 +2039,9 @@
   var chapterRecordsVersion = 0;
   var chapterAttachedVideos = typeof WeakSet === "function" ? new WeakSet() : null;
   var chapterSkipTimes = typeof WeakMap === "function" ? new WeakMap() : null;
+  var chapterUndoneKeys = {}; // 用户点「撤销跳过」后，该视频+章节在 60s 内不再自动重跳
+  var chapterToastTimer = null;
+  var chapterUndoAction = null;
   var chapterVideoCache = typeof WeakMap === "function" ? new WeakMap() : null;
   var chapterAttachedFallback = [];
 
@@ -2228,6 +2243,13 @@
     return out;
   }
 
+  /**
+   * 严格匹配当前视频的章节记录，宁可不跳也不误跳：
+   * 1) 优先用明确的 aweme_id：当前视频卡片 data-e2e-vid / 当前播放容器 / 页面 /video/<id> / 播放 URL 的 video_id；
+   *    拿到 id 后只查该 id，查不到直接返回 null（绝不借时长或其它视频的记录）。
+   * 2) 没有明确 id 时，只按播放地址 path（play_addr 的 url_list）精确匹配；仍无则 null。
+   * 去掉了「按视频时长唯一匹配」的兜底：不同视频恰好时长相近时会误跳到别的视频的营销章节。
+   */
   function chapterResolveRecord(v) {
     if (!v) return null;
     var sig = chapterRecordsVersion + "|" + String(win.location && win.location.pathname || "") + "|" + String(v.currentSrc || v.src || "") + "|" + String(v.duration || "");
@@ -2246,12 +2268,10 @@
       var act = doc.querySelector('[data-e2e="feed-active-video"]');
       if (act) {
         var cur = act;
-        for (var d = 0; cur && d < 6; cur = cur.parentElement, d++) {
+        for (var d = 0; cur && d < 4; cur = cur.parentElement, d++) {
           if (cur.getAttribute) {
             var vv = cur.getAttribute("data-e2e-vid");
             if (vv) { ids.push(String(vv)); break; }
-            var hid = chapterIdFromText(cur.getAttribute("href"));
-            if (hid) { ids.push(hid); break; }
           }
         }
       }
@@ -2261,27 +2281,18 @@
       if (pageId) ids.push(pageId);
     } catch (e) {}
     try {
-      var node = v;
-      for (var depth = 0; node && node.getAttribute && depth < 8; node = node.parentElement, depth++) {
-        if (node.attributes) {
-          for (var ai = 0; ai < node.attributes.length; ai++) {
-            var val = node.attributes[ai] && node.attributes[ai].value;
-            var aid = chapterIdFromText(val);
-            if (aid) ids.push(aid);
-          }
-        }
-        if (node.querySelector) {
-          var link = node.querySelector('a[href*="/video/"],a[href*="/note/"]');
-          var lid = link ? chapterIdFromText(link.href) : null;
-          if (lid) ids.push(lid);
-        }
+      if (v.currentSrc) {
+        var u = new URL(v.currentSrc, win.location.href);
+        var qid = u.searchParams.get("video_id");
+        if (qid && /^\d{8,}$/.test(qid)) ids.push(qid);
       }
     } catch (e) {}
     var record = null;
     for (var i = 0; i < ids.length; i++) {
       if (chapterRecords[ids[i]]) { record = chapterRecords[ids[i]]; break; }
     }
-    if (!record) {
+    // 有明确 aweme_id 但本视频没有章节记录：直接不跳，绝不用别的视频记录兜底
+    if (!record && !ids.length) {
       var keys = chapterVideoSourceKeys(v);
       var keyNames = Object.keys(keys);
       if (keyNames.length) {
@@ -2294,25 +2305,69 @@
         }
       }
     }
-    if (!record && !v.paused) {
-      try {
-        var vSec = chapterNum(v.duration);
-        if (vSec !== null && vSec > 0) {
-          var match = null, cnt = 0;
-          for (var m = 0; m < chapterRecordIds.length; m++) {
-            var rr = chapterRecords[chapterRecordIds[m]];
-            if (!rr) continue;
-            var rd = chapterNum(rr.duration);
-            if (rd === null) continue;
-            var delta = Math.min(Math.abs(rd - vSec * 1000), Math.abs(rd / 1000 - vSec));
-            if (delta <= 800) { match = rr; cnt++; }
-          }
-          if (cnt === 1) record = match;
-        }
-      } catch (e) {}
-    }
     if (chapterVideoCache) { try { chapterVideoCache.set(v, { sig: sig, at: Date.now(), record: record }); } catch (e) {} }
     return record;
+  }
+
+  var CHAPTER_TOAST_CSS =
+    "#dy-rf-chapter-toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:12px;background:#1f2329;color:#fff;padding:9px 14px;border-radius:6px;font:13px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:auto;opacity:0;transition:opacity .18s}" +
+    "\n#dy-rf-chapter-toast.show{opacity:1}" +
+    "\n#dy-rf-chapter-toast button.undo{border:0;background:transparent;color:#4da3ff;cursor:pointer;font:inherit;padding:2px 4px;font-weight:600}" +
+    "\n#dy-rf-chapter-toast button.undo:hover{color:#79c0ff}";
+  function ensureChapterToastStyle() {
+    if (el("dy-rf-chapter-toast-style")) return;
+    try {
+      var s = doc.createElement("style");
+      s.id = "dy-rf-chapter-toast-style";
+      s.textContent = CHAPTER_TOAST_CSS;
+      (doc.head || doc.documentElement).appendChild(s);
+    } catch (e) {}
+  }
+  function hideChapterToast() {
+    if (chapterToastTimer) { clearTimeout(chapterToastTimer); chapterToastTimer = null; }
+    chapterUndoAction = null;
+    try { var t = el("dy-rf-chapter-toast"); if (t) t.className = ""; } catch (e) {}
+  }
+  /** 显示带「撤销跳过」按钮的提示；撤销后回到跳过前位置且 60s 内不再重跳该章节 */
+  function showChapterSkipToast(v, key, prevTime) {
+    try {
+      chapterUndoAction = function () {
+        try {
+          chapterUndoneKeys[key] = Date.now();
+          if (v && isFinite(prevTime)) v.currentTime = prevTime;
+          log("营销章节：已撤销跳过 " + key + "，回到 " + prevTime.toFixed(1) + "s");
+          showToast("已撤销跳过");
+        } catch (e) { warn("撤销跳过失败", e); }
+        hideChapterToast();
+      };
+      ensureChapterToastStyle();
+      // 避免和普通 toast 重叠
+      try { var gt = el("dy-rf-toast"); if (gt) gt.className = ""; } catch (e) {}
+      var t = el("dy-rf-chapter-toast");
+      if (!t) {
+        t = doc.createElement("div");
+        t.id = "dy-rf-chapter-toast";
+        (doc.body || doc.documentElement).appendChild(t);
+      }
+      t.textContent = "";
+      var span = doc.createElement("span");
+      span.textContent = "已跳过营销章节";
+      t.appendChild(span);
+      var btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "undo";
+      btn.textContent = "撤销跳过";
+      btn.addEventListener("click", function (e) {
+        try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
+        if (chapterUndoAction) chapterUndoAction();
+      }, false);
+      t.appendChild(btn);
+      t.className = "show";
+      if (chapterToastTimer) clearTimeout(chapterToastTimer);
+      chapterToastTimer = setTimeout(hideChapterToast, 5000);
+    } catch (e) {
+      try { showToast("已跳过营销章节"); } catch (e2) {}
+    }
   }
 
   function chapterCheckVideo(v) {
@@ -2334,6 +2389,7 @@
         if (end === null || !(end > r.start)) continue;
         if (curMs < r.start - 120 || curMs >= end - 80) continue;
         var key = rec.id + ":" + r.index;
+        if (chapterUndoneKeys[key] && Date.now() - chapterUndoneKeys[key] < 60000) continue;
         var last = chapterSkipTimes ? chapterSkipTimes.get(v) : null;
         if (last && last.key === key && Date.now() - last.at < 1500) return;
         var endSec = end / 1000;
@@ -2344,7 +2400,7 @@
         if (chapterSkipTimes) { try { chapterSkipTimes.set(v, { key: key, at: Date.now() }); } catch (e) {} }
         try { v.currentTime = target; } catch (e) { warn("营销章节：跳转失败", e); return; }
         log("营销章节：已跳过 " + key + "（" + (curMs / 1000).toFixed(1) + "s → " + target.toFixed(1) + "s）");
-        try { showToast("已跳过营销章节"); } catch (e) {}
+        showChapterSkipToast(v, key, cur);
         return;
       }
     } catch (e) {}
@@ -3889,6 +3945,7 @@
       collectChaptersFromText: collectChaptersFromText,
       chapterExtractFromNode: chapterExtractFromNode,
       chapterCheckVideo: chapterCheckVideo,
+      chapterUndoLastSkip: function () { if (chapterUndoAction) chapterUndoAction(); },
       chapterRecords: chapterRecords,
       isChapterSkipEnabled: isChapterSkipEnabled,
       RULES_SYNC_URLS: RULES_SYNC_URLS,

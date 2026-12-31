@@ -465,6 +465,19 @@ async function runV2Tests() {
   const fvNotInRange = makeChapterVideo("9001"); fvNotInRange.currentTime = 35.5;
   API.chapterCheckVideo(fvNotInRange);
   ok("章节结束后不再重复跳转", fvNotInRange.currentTime === 35.5);
+  const fvNoId = { readyState: 4, paused: false, currentTime: 20.5, duration: 60, currentSrc: "https://v26-web.douyinvod.com/video/other-video-file.mp4" };
+  API.chapterCheckVideo(fvNoId);
+  ok("时长相近但没有明确 id 且播放地址不匹配时不误跳", fvNoId.currentTime === 20.5, fvNoId.currentTime);
+  const fvWrongId = makeChapterVideo("9999"); fvWrongId.currentTime = 20.5; fvWrongId.currentSrc = "https://v26-web.douyinvod.com/video/abc";
+  API.chapterCheckVideo(fvWrongId);
+  ok("明确 aweme_id 与记录不符时绝不借用其它视频记录", fvWrongId.currentTime === 20.5, fvWrongId.currentTime);
+  const fvUndo = makeChapterVideo("9001"); fvUndo.currentTime = 20.5;
+  API.chapterCheckVideo(fvUndo);
+  ok("跳过后到达章节结尾", Math.abs(fvUndo.currentTime - 35.08) < 0.001, fvUndo.currentTime);
+  API.chapterUndoLastSkip();
+  ok("撤销跳过回到跳过前位置", Math.abs(fvUndo.currentTime - 20.5) < 0.01, fvUndo.currentTime);
+  API.chapterCheckVideo(fvUndo);
+  ok("撤销后 60s 内不重复跳过同一章节", Math.abs(fvUndo.currentTime - 20.5) < 0.01, fvUndo.currentTime);
   // 过滤路径：只遍历列表里的 aweme 提取章节（不做整棵 JSON 树扫描）
   const listPayload = { aweme_list: [{ aweme_id: "9005", duration: 30000, desc: "正常视频", chapter_list: [{ timestamp: 0 }, { timestamp: 12000 }], chapter_data: JSON.stringify({ ad_chapter_index_list: [1] }) }] };
   API.collectChaptersFromList(tabMeta, listPayload);
