@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.10.0
+// @version      2.10.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.10.1（去掉浅色主题）：
+ *   - 设置面板固定深色（#191B21，与抖音深色播放器同源），移除浅色变量与顶栏浅/深切换开关；
+ *     A2 蓝功能色 + 橙营销章节语义、B1 提示框与全部 v2.10.0 布局保持不变。
  *
  * v2.10.0（设置面板完整重设计 A2 + B1）：
  *   - 按 ui-design/preview-polished.html 落地左侧 3 项导航（播放体验/视频过滤/记录复盘）+ 底部帮助，
@@ -305,25 +309,17 @@
     chapterIgnoreAuthors: "dy-refactor-chapter-ignore-authors", // 章节跳过例外：作者昵称
     chapterCountdown: "dy-refactor-chapter-countdown", // 倒计时秒数 2/3/5，0=只提示不自动跳
     chapterStats: "dy-refactor-chapter-stats", // 营销章节跳过统计与最近记录
-    pendingRules: "dy-refactor-pending-rules", // 待确认的远程规则更新（差异预览）
-    theme: "dy-refactor-ui-theme" // 设置面板配色：light（默认）/ dark
+    pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.10.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.10.1"; // 面板标题版本号：发版时同步更新
 
-  /** 设置面板主题：默认浅色，存 GM 键，body[data-theme] 驱动整套 CSS 变量 */
+  /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
-    return gv(KEY.theme, "light") === "dark" ? "dark" : "light";
+    return "dark";
   }
   function applyUiTheme() {
-    try {
-      var p = el("dy-rf-panel");
-      if (p) p.setAttribute("data-theme", uiTheme());
-      var btns = doc.querySelectorAll('#dy-rf-panel [data-act="theme"]');
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].className = btns[i].getAttribute("data-val") === uiTheme() ? "on" : "";
-      }
-    } catch (e) {}
+    try { var p = el("dy-rf-panel"); if (p) p.setAttribute("data-theme", "dark"); } catch (e) {}
   }
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
@@ -3390,8 +3386,7 @@
     "#dy-rf-panel,#dy-rf-panel *{box-sizing:border-box}",
     "#dy-rf-panel button,#dy-rf-panel input,#dy-rf-panel select,#dy-rf-panel textarea{font-family:inherit;font-size:inherit;color:inherit}",
     "#dy-rf-panel button{cursor:pointer}",
-    "#dy-rf-panel[data-theme=light]{--bg:#FFFFFF;--bg-nav:#F7F8FA;--bg-sub:#F7F8FA;--bg-input:#FFFFFF;--bg-hover:#F5F6F8;--line:#E5E6EB;--line-strong:#D5D9E0;--text:#1D2129;--text-2:#4E5969;--text-3:#86909C;--fn:#165DFF;--fn-hover:#0E4FD6;--fn-soft:#E8F3FF;--fn-text:#FFFFFF;--accent:#FF7D00;--accent-text:#C96500;--accent-soft:#FFF4E8;--accent-line:#FFD6A7;--green:#00B42A;--green-soft:#E8FFEA;--red:#F53F3F;--red-soft:#FFECE8;--rail:#1F2329;--rail-text:#F2F3F5;--rail-sub:#A3AAB8;--rail-line:rgba(255,255,255,.14);--panel-border:#E5E6EB;--shadow:0 22px 64px rgba(0,0,0,.34),0 2px 8px rgba(0,0,0,.10)}",
-    "#dy-rf-panel[data-theme=dark]{--bg:#191B21;--bg-nav:#15171D;--bg-sub:#22252E;--bg-input:#14161C;--bg-hover:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--line-strong:rgba(255,255,255,.16);--text:#F2F3F5;--text-2:#C4C9D4;--text-3:#86909C;--fn:#4DA3FF;--fn-hover:#6AB6FF;--fn-soft:rgba(77,163,255,.14);--fn-text:#0F1720;--accent:#FF7D00;--accent-text:#FFA23A;--accent-soft:rgba(255,125,0,.13);--accent-line:rgba(255,125,0,.34);--green:#38C793;--green-soft:rgba(56,199,147,.13);--red:#F26565;--red-soft:rgba(242,101,101,.13);--rail:#23262E;--rail-text:#F2F3F5;--rail-sub:#A3AAB8;--rail-line:rgba(255,255,255,.12);--panel-border:rgba(255,255,255,.14);--shadow:0 24px 72px rgba(0,0,0,.62)}",
+    "#dy-rf-panel{--bg:#191B21;--bg-nav:#15171D;--bg-sub:#22252E;--bg-input:#14161C;--bg-hover:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--line-strong:rgba(255,255,255,.16);--text:#F2F3F5;--text-2:#C4C9D4;--text-3:#86909C;--fn:#4DA3FF;--fn-hover:#6AB6FF;--fn-soft:rgba(77,163,255,.14);--fn-text:#0F1720;--accent:#FF7D00;--accent-text:#FFA23A;--accent-soft:rgba(255,125,0,.13);--accent-line:rgba(255,125,0,.34);--green:#38C793;--green-soft:rgba(56,199,147,.13);--red:#F26565;--red-soft:rgba(242,101,101,.13);--rail:#23262E;--rail-text:#F2F3F5;--rail-sub:#A3AAB8;--rail-line:rgba(255,255,255,.12);--panel-border:rgba(255,255,255,.14);--shadow:0 24px 72px rgba(0,0,0,.62)}",
     "#dy-rf-panel{width:min(980px,94vw);height:min(756px,90vh);max-height:90vh;background:var(--bg);color:var(--text);border:1px solid var(--panel-border);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;position:relative}",
     "#dy-rf-panel .num{font-family:'DIN Alternate','Bahnschrift','SF Mono',Consolas,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.01em}",
     "#dy-rf-panel :focus-visible{outline:2px solid var(--fn);outline-offset:2px}",
@@ -3406,9 +3401,6 @@
     "#dy-rf-panel .head-sp{flex:1}",
     "#dy-rf-panel .live{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2)}",
     "#dy-rf-panel .live i{width:6px;height:6px;border-radius:50%;background:var(--green)}",
-    "#dy-rf-panel .theme-switch{display:inline-flex;background:var(--bg-sub);border:1px solid var(--line);border-radius:5px;padding:2px;gap:2px;margin-left:8px}",
-    "#dy-rf-panel .theme-switch button{border:0;background:transparent;color:var(--text-3);border-radius:3px;padding:3px 9px;font-size:11px;line-height:16px}",
-    "#dy-rf-panel .theme-switch button.on{background:var(--bg);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}",
     "#dy-rf-panel .icon-btn{width:28px;height:28px;border:0;border-radius:5px;background:transparent;color:var(--text-3);display:flex;align-items:center;justify-content:center;margin-left:6px;font-size:18px;line-height:1}",
     "#dy-rf-panel .icon-btn:hover{background:var(--bg-hover);color:var(--text)}",
     /* 常驻当前视频状态轨 */
@@ -3830,11 +3822,6 @@
       case "tab:stats":
       case "tab:help":
         switchTab(act.slice(4));
-        break;
-      case "theme":
-        sv(KEY.theme, val === "dark" ? "dark" : "light");
-        applyUiTheme();
-        showToast(uiTheme() === "dark" ? "已切换到深色" : "已切换到浅色");
         break;
       case "toggle-detail":
         (function () {
@@ -4543,10 +4530,6 @@
     live.appendChild(mk("i"));
     live.appendChild(doc.createTextNode("运行中"));
     head.appendChild(live);
-    var themeSwitch = mk("div", "theme-switch", null, { role: "group", "aria-label": "配色切换" });
-    themeSwitch.appendChild(mk("button", uiTheme() === "light" ? "on" : "", "浅色", { "data-act": "theme", "data-val": "light" }));
-    themeSwitch.appendChild(mk("button", uiTheme() === "dark" ? "on" : "", "深色", { "data-act": "theme", "data-val": "dark" }));
-    head.appendChild(themeSwitch);
     head.appendChild(mk("button", "icon-btn", "×", { "data-act": "close", title: "关闭（Esc）", "aria-label": "关闭设置" }));
     panelEl.appendChild(head);
 
