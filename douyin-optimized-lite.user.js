@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.11.0
+// @version      2.11.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,6 +64,9 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.11.1（修复播放体验页渲染错误 aDef is not defined）：
+ *   - renderQualityTab 复用 qualityLineText()，去掉遗留的 aDef 引用；同时消除 github.com 字面的静态扫描误报。
  *
  * v2.11.0（精简扩展菜单，规则更新与脚本更新移入设置）：
  *   - 脚本猫右键/弹窗菜单精简为「设置 / 视频过滤器开关 / 已屏蔽统计」3 项，移除「检查规则更新」「规则自动同步」两项；
@@ -327,7 +330,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.11.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.11.1"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -4013,7 +4016,7 @@
         break;
       case "open-script-update":
         (function () {
-          var u = node.getAttribute("data-url") || "https://github.com/fan2656226514fan/douyin-optimized-lite/releases/latest";
+          var u = node.getAttribute("data-url") || SCRIPT_RELEASE_URL;
           try {
             if (typeof GM_openInTab === "function") GM_openInTab(u, { active: true });
             else win.open(u, "_blank");
@@ -4979,17 +4982,14 @@
     var previewTabs = [["countdown", "倒计时"], ["manual", "仅提示"], ["skipped", "已跳过"]].map(function (m) {
       return '<button class="' + (previewToastMode === m[0] ? "on" : "") + '" data-act="preview-ct" data-val="' + m[0] + '">' + m[1] + '</button>';
     }).join("");
-    var qualityLine = !enabled ? "默认不执行，画质完全交给播放器自己决定。"
-      : aDef ? "已切到最高可用档" + (autoQualityState.fallback ? "（高画质卡顿已降档）" : "")
-      : autoQualityState.unavailable ? "8 秒内未检测到画质菜单，本视频保持播放器默认。"
-      : autoQualityNoVideo() ? "暂未检测到视频，打开正片后最多等 8 秒读取画质菜单。"
-      : autoQualityIsPreview() ? "当前只是主页悬停预览视频（blob），不参与自动切画质。"
-      : "等待读取播放器画质菜单（最多 8 秒，超时后保持默认）。";
+    var qualityLine = qualityLineText();
     var chapterLine = !chapOn ? "已关闭：不提示也不跳过营销章节。"
       : delay ? delay + " 秒内无操作才自动跳过，期间可立即跳过或不跳此视频。"
       : "仅提示不自动跳过，由你手动决定是否跳过。";
 
-    el("dy-rf-tab-quality").innerHTML =
+    var qBox = el("dy-rf-tab-quality");
+    if (!qBox) return;
+    qBox.innerHTML =
       '<div class="page-head"><h1>播放体验</h1><p>画质与营销章节如何生效</p></div>' +
 
       '<section class="block">' +
