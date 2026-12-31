@@ -413,15 +413,54 @@ async function runV2Tests() {
   const bridged = API.ensureNonEmptyBridge(tabMeta, prAll, rawAll);
   const bridgedList = JSON.parse(bridged.text).aweme_list;
   ok("整批过滤空时暂留 1 条普通视频兜底", !!bridged.bridge && bridgedList.length === 1 && bridgedList[0].aweme_id === "vid1");
-  ok("兜底视频登记到自动跳过表", !!API.bridgeVideoIds["vid1"] && !API.bridgeVideoIds["live1"]);
-  delete API.bridgeVideoIds["vid1"];
+  ok("兜底只保留 1 条且不发起任何合成滚轮/按键", !API.bridgeVideoIds && !API.bridgeTick);
   const rawMixed = JSON.stringify({ aweme_list: [mkAweme("a1", "广告", false), mkAweme("a2", "美食教程", false)], has_more: 1, status_code: 0 });
   const prMixed = API.processResponseSync(tabMeta, rawMixed, ruleAll, { stats: false });
   const keepMixed = API.ensureNonEmptyBridge(tabMeta, prMixed, rawMixed);
   ok("还有剩余视频时不启用兜底", !keepMixed.bridge && keepMixed.text === prMixed.text);
   const rawEmpty = JSON.stringify({ aweme_list: [], has_more: 0, status_code: 0 });
   ok("ensureNonEmptyBridge 对 removed=0 不处理", API.ensureNonEmptyBridge(tabMeta, { text: rawEmpty, removed: 0, total: 0, hits: [] }, rawEmpty).text === rawEmpty);
+  const userHomeMeta = { scope: "xhr-userHome", type: 1 };
+  const userHomeBridge = API.ensureNonEmptyBridge(userHomeMeta, prAll, rawAll);
+  ok("用户主页/合集/搜索等非竖向 feed 不启用兜底", !userHomeBridge.bridge && userHomeBridge.text === prAll.text);
   ok("原始空列表找不到兜底时返回原结果", (function () { const r = API.ensureNonEmptyBridge(tabMeta, { text: rawEmpty, removed: 1, total: 1, hits: [] }, JSON.stringify({ aweme_list: [], has_more: 1 })); return !r.bridge && r.text === rawEmpty; })());
+
+  // v2.4.0 自动跳过视频内营销章节
+  console.log("\n== v2.4.0 自动跳过营销章节 ==");
+  const makeChapterVideo = (id) => ({
+    readyState: 4, paused: false, currentTime: 0, duration: 60,
+    closest: function (sel) {
+      return sel === "[data-e2e-vid]" ? { getAttribute: function (n) { return n === "data-e2e-vid" ? id : null; } } : null;
+    }
+  });
+  const chapVideo = {
+    aweme_id: "9001", duration: 60000,
+    chapter_list: [{ desc: "开场", timestamp: 0 }, { desc: "正片", timestamp: 5000 }, { desc: "广告", timestamp: 20000 }, { desc: "正片2", timestamp: 35000 }],
+    chapter_data: JSON.stringify({ ad_chapter_index_list: [2] }),
+    video: { play_addr: { url_list: ["https://v26-web.douyinvod.com/video/abc"] } }
+  };
+  API.collectChaptersFromData({ aweme_list: [chapVideo] });
+  const rec9001 = API.chapterRecords["9001"];
+  ok("采集 chapter_list + ad_chapter_index_list", !!rec9001 && rec9001.ranges.length === 1 && rec9001.ranges[0].start === 20000 && rec9001.ranges[0].end === 35000);
+  const fv1 = makeChapterVideo("9001"); fv1.currentTime = 20.5;
+  API.chapterCheckVideo(fv1);
+  ok("播放到营销章节自动跳到下一章节起始 + 0.08s", Math.abs(fv1.currentTime - 35.08) < 0.001, fv1.currentTime);
+  const fv2 = makeChapterVideo("9001"); fv2.currentTime = 10;
+  API.chapterCheckVideo(fv2);
+  ok("非营销章节不跳转", fv2.currentTime === 10);
+  API.collectChaptersFromData({ aweme_list: [{ aweme_id: "9002", duration: 60000, chapter_list: [{ timestamp: 0 }, { timestamp: 20000 }], chapter_data: { ad_chapter_index_list: [1] } }] });
+  ok("chapter_data 对象形式也支持且末章 end=null", !!API.chapterRecords["9002"] && API.chapterRecords["9002"].ranges[0].end === null);
+  const fv3 = makeChapterVideo("9002"); fv3.currentTime = 25;
+  API.chapterCheckVideo(fv3);
+  ok("末章营销章节跳到视频结尾前（触发结束）", fv3.currentTime > 59 && fv3.currentTime <= 60, fv3.currentTime);
+  store["dy-refactor-chapter-skip"] = false;
+  API.collectChaptersFromData({ aweme_list: [{ aweme_id: "9003", chapter_list: [{ timestamp: 0 }], chapter_data: { ad_chapter_index_list: [0] } }] });
+  ok("关闭开关后不采集章节", !API.chapterRecords["9003"] && API.isChapterSkipEnabled() === false);
+  delete store["dy-refactor-chapter-skip"];
+  ok("无营销章节标记时 ranges 为空不记录", (function () { API.collectChaptersFromData({ aweme_list: [{ aweme_id: "9004", chapter_list: [{ timestamp: 0 }], chapter_data: { ad_chapter_index_list: [] } }] }); return !API.chapterRecords["9004"]; })());
+  const fvNotInRange = makeChapterVideo("9001"); fvNotInRange.currentTime = 35.5;
+  API.chapterCheckVideo(fvNotInRange);
+  ok("章节结束后不再重复跳转", fvNotInRange.currentTime === 35.5);
 
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");

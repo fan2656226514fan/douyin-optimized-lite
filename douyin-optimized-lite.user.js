@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.10
+// @version      2.4.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,12 +64,27 @@
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
  *
+ * v2.4.1（移除兜底自动合成切换）：
+ *   - 真机反馈整批兜底时的合成滚轮/按键会「无故跳回上一个」或「无故连续向下刷新好几条」，
+ *     且抖音页面滚轮方向与常规相反；现彻底移除合成滚轮/按键，只保留暂留 1 条兜底视频保证 feed 非空，
+ *     由用户手动切下一条触发客户端自己的新签名请求，不再代替用户操作页面。
+ *
+ * v2.4.0（新增「自动跳过视频内营销章节」）：
+ *   - 参考 Android 抖音改版 APK 的「自动跳过章节广告 / 自动跳过视频中的营销章节」：
+ *     从抖音接口返回的 aweme 数据里读取 chapter_list（章节起始时间戳，毫秒）和
+ *     chapter_data.ad_chapter_index_list（被标记为营销/广告的章节下标），按 aweme_id 缓存。
+ *   - 播放到营销章节区间时把当前视频跳转到该章节结束位置（下一章节起始 + 0.08s，末章跳到视频结尾），
+ *     并 toast 提示「已跳过营销章节」；章节数据来自接口，未返回章节的视频不受影响。
+ *   - 设置面板「画质」页签新增开关「跳过营销章节」（默认开启，GM 键 dy-refactor-chapter-skip）。
+ *   - 即使关闭视频过滤器/自动画质，只要开关开启仍会收集章节数据并跳过；过滤器开启时复用已解析的响应，
+ *     不重复解析；未分类接口（如视频详情 /aweme/detail/）走轻量章节扫描。
+ *
  * v2.3.10（修复切换下一个视频偶发卡住）：
  *   - 推荐页 xhr-tab 一次返回约 6 条且无游标不能重放补页；整批 6 条全部命中过滤规则时返回空 aweme_list，
  *     客户端会认为已到底，表现为「切换下一个视频无法切换 / 像没准备好」。
- *   - 现整批被过滤空时暂留 1 条可播放的普通视频作兜底（优先非直播/非挂车/非广告），登记 aweme_id，
- *     由 250ms 轮询检测到它成为当前视频后自动触发下一条（合成 ArrowDown，客户端会发起新签名的下一页请求）；
- *     下一次若仍整批命中则继续自动跳过，最多连续 12 次防止异常循环。
+ *   - 现整批被过滤空时暂留 1 条可播放的普通视频作兜底（优先非直播/非挂车/非广告），保证竖向 feed
+ *     列表非空；仅对 tab/follow/familiar/channel 启用，用户主页/合集/搜索/相关推荐等列表过滤空不兜底。
+ *     （v2.4.1 起不再派发合成滚轮/按键代替用户切视频）
  *   - 预取缓存不再保存过滤后为空的结果，避免命中的缓存直接给出空列表。
  *   - 自动画质改为当前视频稳定播放 2 秒且用户 1.5 秒未操作（滚轮/方向键/播放器点击）后才切档；
  *     合成 hover 打开画质菜单后的 450ms 内用户开始切换则立即收起菜单并放弃本视频自动切档，
@@ -182,14 +197,19 @@
     ruleSyncHash: "dy-refactor-rules-sync-hash", // 上次同步成功的远程规则哈希
     ruleSyncTime: "dy-refactor-rules-sync-time", // 上次同步检查时间戳
     ruleSyncEnable: "dy-refactor-rules-auto-sync", // 规则自动同步开关（默认开）
-    qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
+    qualityAuto: "dy-refactor-quality-auto", // 自动最高画质开关（默认开；关闭 = 不执行）
+    chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.3.10"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.4.1"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
     return gv(KEY.qualityAuto, true) !== false;
+  }
+  /** 是否自动跳过视频内被标记为营销/广告的章节（默认开启） */
+  function isChapterSkipEnabled() {
+    return gv(KEY.chapterSkip, true) !== false;
   }
   // 旧画质模式 / 解锁更高画质遗留在 GM 存储里的键（v2.2.5 起废弃，首次加载时清理）
   var LEGACY_KEYS = [
@@ -1624,6 +1644,7 @@
   function processResponseSync(meta, text, rules, opts) {
     var t0 = Date.now();
     var data = toJSON(text);
+    if (isChapterSkipEnabled() && typeof text === "string" && text.indexOf("chapter_list") !== -1) collectChaptersFromData(data);
     var res = processListSync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
     if (res.removed > 0) {
@@ -1638,6 +1659,7 @@
     if (!hasAsyncFunctionRule(rules)) return processResponseSync(meta, text, rules, opts);
     var t0 = Date.now();
     var data = toJSON(text);
+    if (isChapterSkipEnabled() && typeof text === "string" && text.indexOf("chapter_list") !== -1) collectChaptersFromData(data);
     var res = await processListAsync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
     if (res.removed > 0) {
@@ -1944,6 +1966,333 @@
     } catch (e) {}
   }
 
+  /* =======================================================================
+   * 4.5 自动跳过视频内营销章节（v2.4.0）
+   *
+   * 抖音接口里的视频对象会带章节信息（部分视频由作者/平台标记营销章节）：
+   *   chapter_list: [{ desc, timestamp(毫秒), ... }, ...] 章节起始时间
+   *   chapter_data: JSON 字符串或对象，含 ad_chapter_index_list: [章节下标...]
+   * 记录 aweme_id -> 营销章节时间区间；播放到区间内就把 currentTime 跳到区间结尾
+   * （下一章节起始 + 0.08s，末章跳到视频结尾）。与「小电视空降助手」的片段跳过一个思路。
+   * ===================================================================== */
+
+  var CHAPTER_RECORD_MAX = 300;
+  var chapterRecords = {};
+  var chapterRecordIds = [];
+  var chapterRecordsVersion = 0;
+  var chapterAttachedVideos = typeof WeakSet === "function" ? new WeakSet() : null;
+  var chapterSkipTimes = typeof WeakMap === "function" ? new WeakMap() : null;
+  var chapterVideoCache = typeof WeakMap === "function" ? new WeakMap() : null;
+  var chapterAttachedFallback = [];
+
+  function chapterNum(v) {
+    if (typeof v === "number") return isFinite(v) ? v : null;
+    if (typeof v === "string" && v !== "") { var n = Number(v); return isFinite(n) ? n : null; }
+    return null;
+  }
+
+  function chapterWalk(root, visit, max, maxDepth) {
+    try {
+      var stack = [[root, 0]];
+      var seen = typeof WeakSet === "function" ? new WeakSet() : null;
+      var count = 0;
+      while (stack.length && count < max) {
+        var pair = stack.pop();
+        var val = pair[0], depth = pair[1];
+        if (!val || typeof val !== "object" || depth > maxDepth) continue;
+        if (seen) { if (seen.has(val)) continue; seen.add(val); }
+        count++;
+        if (!Array.isArray(val)) { try { visit(val); } catch (e) {} }
+        if (depth === maxDepth) continue;
+        var children;
+        try { children = Array.isArray(val) ? val : Object.keys(val).map(function (k) { return val[k]; }); } catch (e) { continue; }
+        for (var i = 0; i < children.length; i++) {
+          var c = children[i];
+          if (c && typeof c === "object") stack.push([c, depth + 1]);
+        }
+      }
+    } catch (e) {}
+  }
+
+  function chapterCollectSources(videoNode) {
+    var out = {};
+    function addString(s) {
+      if (typeof s !== "string" || s.length < 8) return;
+      var url = null;
+      try { url = new URL(s, win.location.href); } catch (e) {}
+      if (url && /^https?:$/.test(url.protocol) && url.pathname && url.pathname.length > 8) {
+        out["path:" + url.pathname] = 1;
+        try { var vid = url.searchParams.get("video_id"); if (vid) out["id:" + vid] = 1; } catch (e) {}
+        return;
+      }
+      if (/^[\w-]{12,255}$/.test(s)) out["id:" + s] = 1;
+    }
+    if (!isObj(videoNode)) return out;
+    chapterWalk(videoNode, function (o) {
+      var keys = Object.keys(o);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (/url|uri|vid|video_id/i.test(k)) addString(o[k]);
+      }
+    }, 3000, 7);
+    return out;
+  }
+
+  function chapterExtractFromNode(node) {
+    if (!isObj(node) || !Array.isArray(node.chapter_list) || !node.chapter_list.length) return;
+    var chapters = node.chapter_list;
+    var cd = node.chapter_data;
+    if (typeof cd === "string") { try { cd = JSON.parse(cd); } catch (e) { return; } }
+    if (!isObj(cd) || !Array.isArray(cd.ad_chapter_index_list)) return;
+    var rawId = node.aweme_id !== undefined && node.aweme_id !== null ? node.aweme_id
+      : node.awemeId !== undefined && node.awemeId !== null ? node.awemeId
+      : node.group_id !== undefined && node.group_id !== null ? node.group_id : node.groupId;
+    if (rawId === undefined || rawId === null || rawId === "") return;
+    var id = String(rawId);
+    var idxs = cd.ad_chapter_index_list;
+    var uniq = {};
+    var ranges = [];
+    for (var i = 0; i < idxs.length; i++) {
+      var idx = Number(idxs[i]);
+      if (!isFinite(idx) || idx < 0 || Math.floor(idx) !== idx || idx >= chapters.length || uniq[idx]) continue;
+      uniq[idx] = 1;
+      var start = chapterNum(chapters[idx] && chapters[idx].timestamp);
+      if (start === null || start < 0) continue;
+      var end = null;
+      for (var j = idx + 1; j < chapters.length; j++) {
+        var nextTs = chapterNum(chapters[j] && chapters[j].timestamp);
+        if (nextTs !== null && nextTs > start) { end = nextTs; break; }
+      }
+      ranges.push({ index: idx, start: start, end: end });
+    }
+    if (!ranges.length) return;
+    ranges.sort(function (a, b) { return a.start - b.start; });
+    var sources = chapterCollectSources(node.video || node);
+    var dur = chapterNum(node.duration);
+    if (dur === null) dur = chapterNum(node.video_duration);
+    if (dur === null && isObj(node.video)) {
+      dur = chapterNum(node.video.duration);
+      if (dur === null) dur = chapterNum(node.video.duration_ms);
+    }
+    var prev = chapterRecords[id];
+    if (prev) {
+      for (var sk in prev.sources) if (Object.prototype.hasOwnProperty.call(prev.sources, sk)) sources[sk] = 1;
+      if (dur === null) dur = prev.duration;
+    }
+    var sig = JSON.stringify(ranges) + "|" + dur;
+    if (prev && prev.sig === sig) return;
+    chapterRecords[id] = { id: id, duration: dur, ranges: ranges, sources: sources, sig: sig };
+    if (chapterRecordIds.indexOf(id) === -1) chapterRecordIds.push(id);
+    while (chapterRecordIds.length > CHAPTER_RECORD_MAX) {
+      var old = chapterRecordIds.shift();
+      delete chapterRecords[old];
+    }
+    chapterRecordsVersion++;
+    log("营销章节：记录视频 " + id + " 的营销章节 " + ranges.length + " 段（" + ranges.map(function (r) {
+      return Math.round(r.start / 1000) + "-" + (r.end === null ? "结尾" : Math.round(r.end / 1000)) + "s";
+    }).join("、") + "）");
+  }
+
+  function collectChaptersFromData(data) {
+    if (!isChapterSkipEnabled()) return;
+    chapterWalk(data, function (node) {
+      if (Array.isArray(node.chapter_list)) chapterExtractFromNode(node);
+    }, 60000, 16);
+  }
+
+  function collectChaptersFromText(text) {
+    if (!isChapterSkipEnabled()) return;
+    if (typeof text !== "string" || text.indexOf("chapter_list") === -1) return;
+    try { collectChaptersFromData(JSON.parse(text)); } catch (e) {}
+  }
+
+  function isChapterApiUrl(urlString) {
+    if (typeof urlString !== "string" || !urlString) return false;
+    try {
+      var u = new URL(urlString, win.location.href);
+      var h = u.hostname || "";
+      if (h !== "douyin.com" && h.slice(-11) !== ".douyin.com" && h !== "iesdouyin.com" && h.slice(-14) !== ".iesdouyin.com") return false;
+      return /\/(?:aweme|feed|search|detail|favorite|related|post)\//i.test(u.pathname);
+    } catch (e) { return false; }
+  }
+
+  function chapterIdFromText(value) {
+    if (typeof value !== "string") return null;
+    var m = value.match(/\/(?:video|note)\/(\d{8,})/);
+    if (m) return m[1];
+    if (/^\d{8,}$/.test(value)) return value;
+    return null;
+  }
+
+  function chapterVideoSourceKeys(v) {
+    var out = {};
+    var list = [];
+    try {
+      if (v.currentSrc) list.push(v.currentSrc);
+      if (v.src && v.src !== v.currentSrc) list.push(v.src);
+    } catch (e) {}
+    for (var i = 0; i < list.length; i++) {
+      try {
+        var u = new URL(list[i], win.location.href);
+        if (u.pathname && u.pathname.length > 8) out["path:" + u.pathname] = 1;
+        var vid = u.searchParams.get("video_id");
+        if (vid) out["id:" + vid] = 1;
+      } catch (e) {}
+    }
+    return out;
+  }
+
+  function chapterResolveRecord(v) {
+    if (!v) return null;
+    var sig = chapterRecordsVersion + "|" + String(win.location && win.location.pathname || "") + "|" + String(v.currentSrc || v.src || "") + "|" + String(v.duration || "");
+    if (chapterVideoCache) {
+      var cached = chapterVideoCache.get(v);
+      if (cached && cached.sig === sig && Date.now() - cached.at < 2000) return cached.record;
+    }
+    var ids = [];
+    try {
+      if (v.closest) {
+        var wrap = v.closest("[data-e2e-vid]");
+        if (wrap) { var a = wrap.getAttribute("data-e2e-vid"); if (a) ids.push(String(a)); }
+      }
+    } catch (e) {}
+    try {
+      var act = doc.querySelector('[data-e2e="feed-active-video"]');
+      if (act) {
+        var cur = act;
+        for (var d = 0; cur && d < 6; cur = cur.parentElement, d++) {
+          if (cur.getAttribute) {
+            var vv = cur.getAttribute("data-e2e-vid");
+            if (vv) { ids.push(String(vv)); break; }
+            var hid = chapterIdFromText(cur.getAttribute("href"));
+            if (hid) { ids.push(hid); break; }
+          }
+        }
+      }
+    } catch (e) {}
+    try {
+      var pageId = chapterIdFromText(String(win.location.pathname || "") + String(win.location.search || ""));
+      if (pageId) ids.push(pageId);
+    } catch (e) {}
+    try {
+      var node = v;
+      for (var depth = 0; node && node.getAttribute && depth < 8; node = node.parentElement, depth++) {
+        if (node.attributes) {
+          for (var ai = 0; ai < node.attributes.length; ai++) {
+            var val = node.attributes[ai] && node.attributes[ai].value;
+            var aid = chapterIdFromText(val);
+            if (aid) ids.push(aid);
+          }
+        }
+        if (node.querySelector) {
+          var link = node.querySelector('a[href*="/video/"],a[href*="/note/"]');
+          var lid = link ? chapterIdFromText(link.href) : null;
+          if (lid) ids.push(lid);
+        }
+      }
+    } catch (e) {}
+    var record = null;
+    for (var i = 0; i < ids.length; i++) {
+      if (chapterRecords[ids[i]]) { record = chapterRecords[ids[i]]; break; }
+    }
+    if (!record) {
+      var keys = chapterVideoSourceKeys(v);
+      var keyNames = Object.keys(keys);
+      if (keyNames.length) {
+        for (var j = 0; j < chapterRecordIds.length; j++) {
+          var rec = chapterRecords[chapterRecordIds[j]];
+          if (!rec) continue;
+          var hit = false;
+          for (var k = 0; k < keyNames.length; k++) if (rec.sources && rec.sources[keyNames[k]]) { hit = true; break; }
+          if (hit) { record = rec; break; }
+        }
+      }
+    }
+    if (!record && !v.paused) {
+      try {
+        var vSec = chapterNum(v.duration);
+        if (vSec !== null && vSec > 0) {
+          var match = null, cnt = 0;
+          for (var m = 0; m < chapterRecordIds.length; m++) {
+            var rr = chapterRecords[chapterRecordIds[m]];
+            if (!rr) continue;
+            var rd = chapterNum(rr.duration);
+            if (rd === null) continue;
+            var delta = Math.min(Math.abs(rd - vSec * 1000), Math.abs(rd / 1000 - vSec));
+            if (delta <= 800) { match = rr; cnt++; }
+          }
+          if (cnt === 1) record = match;
+        }
+      } catch (e) {}
+    }
+    if (chapterVideoCache) { try { chapterVideoCache.set(v, { sig: sig, at: Date.now(), record: record }); } catch (e) {} }
+    return record;
+  }
+
+  function chapterCheckVideo(v) {
+    try {
+      if (!isChapterSkipEnabled() || !v || v.readyState < 1) return;
+      var rec = chapterResolveRecord(v);
+      if (!rec || !rec.ranges || !rec.ranges.length) return;
+      var cur = chapterNum(v.currentTime);
+      if (cur === null) return;
+      var curMs = cur * 1000;
+      for (var i = 0; i < rec.ranges.length; i++) {
+        var r = rec.ranges[i];
+        var end = r.end;
+        if (end === null) {
+          var durMs = chapterNum(rec.duration);
+          if (durMs !== null && durMs > 0) end = durMs;
+          if (end === null && chapterNum(v.duration) !== null) end = v.duration * 1000;
+        }
+        if (end === null || !(end > r.start)) continue;
+        if (curMs < r.start - 120 || curMs >= end - 80) continue;
+        var key = rec.id + ":" + r.index;
+        var last = chapterSkipTimes ? chapterSkipTimes.get(v) : null;
+        if (last && last.key === key && Date.now() - last.at < 1500) return;
+        var endSec = end / 1000;
+        var vDur = chapterNum(v.duration);
+        var maxSec = vDur !== null && vDur > 0 ? Math.max(0, vDur - 0.01) : Infinity;
+        var target = Math.min(endSec + 0.08, maxSec);
+        if (!isFinite(target) || target <= cur + 0.005) return;
+        if (chapterSkipTimes) { try { chapterSkipTimes.set(v, { key: key, at: Date.now() }); } catch (e) {} }
+        try { v.currentTime = target; } catch (e) { warn("营销章节：跳转失败", e); return; }
+        log("营销章节：已跳过 " + key + "（" + (curMs / 1000).toFixed(1) + "s → " + target.toFixed(1) + "s）");
+        try { showToast("已跳过营销章节"); } catch (e) {}
+        return;
+      }
+    } catch (e) {}
+  }
+
+  function chapterBindVideo(v) {
+    if (!v || typeof v.addEventListener !== "function") return;
+    if (chapterAttachedVideos) {
+      if (chapterAttachedVideos.has(v)) return;
+      try { chapterAttachedVideos.add(v); } catch (e) { return; }
+    } else {
+      if (chapterAttachedFallback.indexOf(v) !== -1) return;
+      chapterAttachedFallback.push(v);
+    }
+    var handler = function () { try { chapterCheckVideo(v); } catch (e) {} };
+    var evs = ["timeupdate", "loadedmetadata", "durationchange", "play", "seeking"];
+    for (var i = 0; i < evs.length; i++) {
+      try { v.addEventListener(evs[i], handler, { passive: true }); } catch (e) {}
+    }
+    if (v.paused === false) chapterCheckVideo(v);
+  }
+
+  function chapterTick() {
+    try {
+      if (!isChapterSkipEnabled()) return;
+      var list = doc.querySelectorAll ? doc.querySelectorAll("video") : [];
+      for (var i = 0; i < list.length; i++) {
+        var v = list[i];
+        chapterBindVideo(v);
+        if (!v.paused && !v.ended) chapterCheckVideo(v);
+      }
+    } catch (e) {}
+  }
+
   /* ---------------- fetch hook ---------------- */
 
   var rawFetchRef = null;
@@ -1956,11 +2305,13 @@
       var req = null;
       try { req = captureFetchRequest(input, init); } catch (e) { req = null; }
       var meta = req ? classify(req.url) : null;
-      if (!meta || !filterEnabled()) return rawFetch.apply(this, arguments);
       var rules = getRules();
-      if (!rules.length) return rawFetch.apply(this, arguments);
+      var wantFilter = !!(meta && filterEnabled() && rules.length);
+      var wantChapter = isChapterSkipEnabled() && !!req && isChapterApiUrl(req.url);
+      if (!wantFilter && !wantChapter) return rawFetch.apply(this, arguments);
       return rawFetch.apply(this, arguments).then(function (response) {
-        return processFetchResponse(meta, req, response, rules);
+        if (wantFilter) return processFetchResponse(meta, req, response, rules);
+        return processChapterFetchResponse(response);
       });
     };
     try {
@@ -1971,6 +2322,19 @@
     if (win.fetch !== hooked) {
       try { Object.defineProperty(win, "fetch", { value: hooked, configurable: true, writable: true }); } catch (e) {}
     }
+  }
+
+  /** 仅收集章节数据（过滤器关闭/未分类接口走这里）：clone 后扫描，不消费页面要读的响应 */
+  function processChapterFetchResponse(response) {
+    try {
+      if (!response || typeof response.clone !== "function") return response;
+      var ct = response.headers && response.headers.get ? response.headers.get("content-type") || "" : "";
+      if (ct && ct.indexOf("json") === -1 && ct.indexOf("text") === -1) return response;
+      response.clone().text().then(function (t) {
+        if (t && t.indexOf("chapter_list") !== -1) collectChaptersFromText(t);
+      }).catch(function () {});
+    } catch (e) {}
+    return response;
   }
 
   async function processFetchResponse(meta, req, response, rules) {
@@ -1986,6 +2350,7 @@
       var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
       if (cached) {
         consumed = true;
+        try { if (isChapterSkipEnabled() && typeof cached.text === "string" && cached.text.indexOf("chapter_list") !== -1) collectChaptersFromText(cached.text); } catch (e) {}
         addStats(cached.hits || []);
         report(meta, { removed: cached.removed, total: cached.total });
         schedulePrefetch(meta, cached.text, req, rules);
@@ -2055,7 +2420,9 @@
   function installXhrInstanceHook(xhr, req) {
     if (!req || xhr.__dyInstalled) return;
     var meta = classify(req.url);
-    if (!meta || !filterEnabled() || !getRules().length) return;
+    var filterOn = !!(meta && filterEnabled() && getRules().length);
+    var chapterOn = isChapterSkipEnabled() && isChapterApiUrl(req.url);
+    if (!filterOn && !chapterOn) return;
     xhr.__dyInstalled = true;
     var state = { rawKey: null, outText: null, rawObj: null, outObj: null };
 
@@ -2064,22 +2431,27 @@
       if (state.rawKey === raw) return state.outText;
       var out = raw;
       try {
-        var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
-        if (cached) {
-          addStats(cached.hits || []);
-          report(meta, { removed: cached.removed, total: cached.total });
-          out = cached.text;
-          schedulePrefetch(meta, cached.text, req, getRules());
-        } else {
-          var rules = getRules();
-          var res = processResponseSync(meta, raw, rules);
-          if (res.removed > 0) {
-            res = refillSync(meta, res, req, rules);
-            res = ensureNonEmptyBridge(meta, res, raw);
-            report(meta, res);
-            if (mayPrefetch(meta, res.text, res.removed)) schedulePrefetch(meta, res.text, req, rules);
+        if (filterOn) {
+          var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
+          if (cached) {
+            try { if (isChapterSkipEnabled() && typeof cached.text === "string" && cached.text.indexOf("chapter_list") !== -1) collectChaptersFromText(cached.text); } catch (e) {}
+            addStats(cached.hits || []);
+            report(meta, { removed: cached.removed, total: cached.total });
+            out = cached.text;
+            schedulePrefetch(meta, cached.text, req, getRules());
+          } else {
+            var rules = getRules();
+            var res = processResponseSync(meta, raw, rules);
+            if (res.removed > 0) {
+              res = refillSync(meta, res, req, rules);
+              res = ensureNonEmptyBridge(meta, res, raw);
+              report(meta, res);
+              if (mayPrefetch(meta, res.text, res.removed)) schedulePrefetch(meta, res.text, req, rules);
+            }
+            out = res.text;
           }
-          out = res.text;
+        } else if (chapterOn && raw.indexOf("chapter_list") !== -1) {
+          collectChaptersFromText(raw);
         }
       } catch (e) {
         warn("XHR 响应处理失败", e);
@@ -2336,6 +2708,12 @@
         if (isQualityAutoEnabled()) autoQualityTick();
         renderQualityTab();
         showToast(isQualityAutoEnabled() ? "自动最高画质：已开启" : "自动最高画质：不执行（已关闭）");
+        break;
+      case "toggle-skip-chapter":
+        sv(KEY.chapterSkip, !isChapterSkipEnabled());
+        renderQualityTab();
+        showToast(isChapterSkipEnabled() ? "自动跳过营销章节：已开启" : "自动跳过营销章节：已关闭");
+        if (isChapterSkipEnabled()) { try { chapterTick(); } catch (e) {} }
         break;
       case "f-enable":
         draftFilterEnable = !draftFilterEnable;
@@ -2804,15 +3182,14 @@
     } catch (e) {}
   }
 
-  /* --- 全批过滤兜底（v2.3.10）：
+  /* --- 全批过滤兜底（v2.3.10，v2.4.1 移除自动合成切换）：
    * 推荐页 tab/feed 没有游标且签名 URL 不能重放补页；一次返回的一批（约 6 条）若全部命中规则，
    * 过滤成空数组会让客户端认为已到底，表现为「切换下一个视频没反应 / 像没准备好」。
-   * 这里在整批被过滤空时暂留 1 条可播放的普通视频作为「桥」，并自动触发下一条（让客户端发起
-   * 新签名的下一页请求），避免推荐流断档；下次请求若仍是整批命中则继续自动跳过。 */
-  var bridgeVideoIds = {};
-  var bridgeLastAdvanceAt = 0;
-  var bridgeAdvanceCount = 0;
-  var BRIDGE_ADVANCE_MIN_MS = 700;
+   * 这里在整批被过滤空时暂留 1 条可播放普通视频作「桥」，保证 feed 列表非空；
+   * 不再派发任何合成滚轮/按键（真机证实会误触发「跳回上一个」或「无故连跳好几条」），
+   * 由用户手动切下一条时客户端自己发起新签名的下一页请求。 */
+  // 只有竖向连续播放的 feed 才需要防断档；用户主页/合集/搜索/相关推荐等列表过滤空是正常结果，不兜底
+  var BRIDGE_SCOPES = { "xhr-tab": 1, "xhr-follow": 1, "xhr-familiar": 1, "xhr-channel": 1 };
 
   function pickBridgeItem(meta, origData) {
     var origList = getListRef(meta, origData);
@@ -2839,6 +3216,7 @@
   /** 过滤后列表为空时从原始响应里暂留 1 条桥接视频；没有可留的返回原结果 */
   function ensureNonEmptyBridge(meta, res, rawText) {
     try {
+      if (!meta || !BRIDGE_SCOPES[meta.scope]) return res;
       if (!res || !(res.removed > 0)) return res;
       var data = toJSON(res.text);
       var list = getListRef(meta, data);
@@ -2847,8 +3225,7 @@
       var pick = pickBridgeItem(meta, toJSON(rawText));
       if (!pick) return res;
       list.push(pick.item);
-      bridgeVideoIds[pick.id] = { ts: Date.now(), scope: meta.scope };
-      log("过滤器 " + meta.scope + "：本批全部命中过滤，暂留 1 条兜底（" + pick.id + "）并自动跳过，避免推荐流断档");
+      log("过滤器 " + meta.scope + "：本批全部命中过滤，暂留 1 条兜底（" + pick.id + "）防止推荐流断档，请手动切下一条");
       return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, bridge: true };
     } catch (e) {
       warn("过滤兜底保留失败", e);
@@ -2856,107 +3233,6 @@
     }
   }
 
-  /** 当前视频对应的卡片/播放器容器：事件派发到它（会冒泡到 document/window，也能命中容器自身监听） */
-  function bridgeCardOf(v) {
-    try {
-      if (v && v.closest) {
-        var c = v.closest('[data-e2e="feed-active-video"]') || v.closest("[data-e2e-vid]") || v.closest(".xgplayer") || v.closest('[data-e2e="player-container"]');
-        if (c) return c;
-      }
-      return v || doc.body || doc.documentElement;
-    } catch (e) { return v || doc.body || doc.documentElement; }
-  }
-
-  function dispatchArrowDown(target) {
-    try {
-      if (!target || !target.dispatchEvent) target = doc.body || win;
-      var opts = { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40, bubbles: true, cancelable: true, composed: true };
-      var ev;
-      try { ev = new win.KeyboardEvent("keydown", opts); } catch (e) { ev = doc.createEvent("KeyboardEvent"); ev.initKeyboardEvent("keydown", true, true, win, "ArrowDown", 0); }
-      try { if (ev.keyCode !== 40) Object.defineProperty(ev, "keyCode", { get: function () { return 40; } }); } catch (e) {}
-      try { if (ev.which !== 40) Object.defineProperty(ev, "which", { get: function () { return 40; } }); } catch (e) {}
-      target.dispatchEvent(ev);
-      try { target.dispatchEvent(new win.KeyboardEvent("keyup", opts)); } catch (e) {}
-      return true;
-    } catch (e) { return false; }
-  }
-
-  function dispatchWheel(target, dy) {
-    try {
-      if (!target || !target.dispatchEvent) target = doc.body || win;
-      var W = win.WheelEvent || (typeof WheelEvent !== "undefined" ? WheelEvent : null);
-      if (!W) return false;
-      target.dispatchEvent(new W("wheel", { deltaY: dy || 120, deltaX: 0, deltaMode: 0, bubbles: true, cancelable: true, view: win }));
-      return true;
-    } catch (e) { return false; }
-  }
-
-  function bridgeDiagnostics(v) {
-    try {
-      var card = bridgeCardOf(v);
-      var info = ["card=" + String(card.tagName || "") + "." + String(card.className || "").slice(0, 50)];
-      var nodes = doc.querySelectorAll('[data-e2e*="arrow"],[data-e2e*="next"],[data-e2e*="down"],[aria-label*="下"],[title*="下"],button[class*="next"]');
-      for (var i = 0; i < nodes.length && i < 6; i++) {
-        var n = nodes[i];
-        info.push(String(n.tagName || "") + ":" + String(n.getAttribute("data-e2e") || n.getAttribute("aria-label") || n.getAttribute("title") || n.className || "").slice(0, 30));
-      }
-      return info.join(" | ");
-    } catch (e) { return ""; }
-  }
-
-  /** 对兜底视频依次尝试：容器 ArrowDown 键 → 滚轮 120 → 滚轮 240 → 再键；每次间隔 450ms 检查是否已切走 */
-  function tryBridgeAdvance(key, v) {
-    var container = bridgeCardOf(v);
-    var attempt = 0;
-    function stillOnBridge() {
-      try {
-        var v2 = activeVideoEl();
-        return !!v2 && activeVideoKey(v2) === key;
-      } catch (e) { return false; }
-    }
-    function step() {
-      if (!stillOnBridge()) {
-        if (attempt > 0) log("过滤兜底：已离开兜底视频（第 " + attempt + " 次触发成功）");
-        return;
-      }
-      if (attempt >= 4) {
-        warn("过滤兜底：自动跳过未生效，仍停留在 " + key + "；" + bridgeDiagnostics(v));
-        return;
-      }
-      attempt++;
-      if (attempt === 1 || attempt === 4) dispatchArrowDown(container);
-      else dispatchWheel(container, attempt === 2 ? 120 : 240);
-      setTimeout(step, 450);
-    }
-    step();
-  }
-
-  /** 每 250ms 检查当前播放的是否桥接视频；是则自动触发下一条 */
-  function bridgeTick() {
-    try {
-      var now = Date.now();
-      var ids = Object.keys(bridgeVideoIds);
-      if (!ids.length) return;
-      for (var i = 0; i < ids.length; i++) {
-        if (now - bridgeVideoIds[ids[i]].ts > 20000) delete bridgeVideoIds[ids[i]];
-      }
-      var v = activeVideoEl();
-      if (!v) return;
-      var key = activeVideoKey(v);
-      if (!key || !bridgeVideoIds[key]) return;
-      if (now - bridgeLastAdvanceAt < BRIDGE_ADVANCE_MIN_MS) return;
-      if (bridgeAdvanceCount >= 12) {
-        delete bridgeVideoIds[key];
-        log("过滤兜底：连续自动跳过次数过多，停止自动切换（保留当前兜底视频）");
-        return;
-      }
-      bridgeLastAdvanceAt = now;
-      bridgeAdvanceCount++;
-      delete bridgeVideoIds[key];
-      log("过滤兜底：当前是被过滤的兜底视频 " + key + "，自动切下一条");
-      tryBridgeAdvance(key, v);
-    } catch (e) {}
-  }
 
   function safeRender(boxId, fn) {
     var box = null;
@@ -3113,6 +3389,11 @@
       '<div class="row"><label class="lb">自动最高画质</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (enabled ? "on" : '') + '" data-act="toggle-quality-auto" data-on="' + (enabled ? "1" : "0") + '">' + (enabled ? "已开启（点击关闭）" : "不执行（点击开启）") + '</button>' +
       '<p class="hint" style="margin-left:0">开启后：每个视频成为当前播放时，脚本读取播放器画质菜单里该视频实际可选的档位，自动点击最高的一档（只有真有 2K/4K 流的视频菜单里才会出现 2K/4K 选项）；高画质卡加载超过 7 秒会自动点回 1080P。手动点一次播放器画质菜单后，本视频不再自动切换。<br>关闭后（不执行）：脚本不自动切换画质，也不写任何画质配置，完全交给播放器自己决定。</p></div></div>' +
       '<div class="row"><label class="lb">生效状态</label><div style="flex:1;padding-top:6px">' + status + '</div></div>' +
+      (function () {
+        var chapOn = isChapterSkipEnabled();
+        return '<div class="row"><label class="lb">跳过营销章节</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (chapOn ? "on" : '') + '" data-act="toggle-skip-chapter">' + (chapOn ? "已开启（点击关闭）" : "已关闭（点击开启）") + '</button>' +
+          '<p class="hint" style="margin-left:0">读取抖音接口里视频自带的章节数据（chapter_list / chapter_data.ad_chapter_index_list），播放到被标记为营销/广告的章节时自动跳到章节结束位置并提示「已跳过营销章节」；只对接口返回了章节数据的视频生效，不改变视频列表。</p></div></div>';
+      })() +
       '<div class="row"><label class="lb">说明</label><div style="flex:1;padding-top:6px"><span style="color:#86909c">不写入 sessionStorage.MANUAL_SWITCH，也不监听/记忆手动画质选择；画质切换全部走播放器画质菜单原生通道。</span></div></div>';
   }
 
@@ -3461,8 +3742,9 @@
       // 每秒：自动最高画质（切最高可用档 + 高画质卡顿降级）
       if (qualityTimer) clearInterval(qualityTimer);
       qualityTimer = setInterval(function () { autoQualityTick(); }, 1000);
-      // 每 250ms：兜底视频自动跳过（仅当有兜底记录时才有开销）
-      setInterval(bridgeTick, 250);
+      // 每 300ms：自动跳过视频内营销章节（给新 video 绑定事件 + 检查当前播放位置）
+      setInterval(chapterTick, 300);
+      chapterTick();
     } catch (e) {
       warn("初始化失败", e);
     }
@@ -3509,7 +3791,12 @@
       syncRulesNow: syncRulesNow,
       ensureNonEmptyBridge: ensureNonEmptyBridge,
       pickBridgeItem: pickBridgeItem,
-      bridgeVideoIds: bridgeVideoIds,
+      collectChaptersFromData: collectChaptersFromData,
+      collectChaptersFromText: collectChaptersFromText,
+      chapterExtractFromNode: chapterExtractFromNode,
+      chapterCheckVideo: chapterCheckVideo,
+      chapterRecords: chapterRecords,
+      isChapterSkipEnabled: isChapterSkipEnabled,
       RULES_SYNC_URLS: RULES_SYNC_URLS,
       cacheKeyFor: cacheKeyFor,
       cacheTake: cacheTake,
