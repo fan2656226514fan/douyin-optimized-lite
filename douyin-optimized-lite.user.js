@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.4.3
+// @version      2.4.4
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,12 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.4.4（所有用户主页不过滤 + 自动画质默认关闭）：
+ *   - 用户主页列表（xhr-userHome，含所有作者，不只特定主页）彻底跳过响应过滤与重写，页面加载与原生一致；
+ *     整页命中兜底/补页限制仍覆盖其它网格页（合集/搜索/精选/相关推荐）。
+ *   - 自动最高画质默认改为关闭：点击画质档位会让播放器重载视频流，点进视频后 2 秒触发切档会出现加载圈；
+ *     需要时可在设置面板「画质」页签手动开启（仍保留稳定 2s + 用户操作后 1.5s 才切档的策略）。
  *
  * v2.4.3（修复用户主页网格页加载慢/加载不出来）：
  *   - 根因：用户主页/合集/搜索等网格列表页整页视频全部命中规则时返回空列表，页面无限滚动会不停逐页请求
@@ -210,15 +216,15 @@
     ruleSyncHash: "dy-refactor-rules-sync-hash", // 上次同步成功的远程规则哈希
     ruleSyncTime: "dy-refactor-rules-sync-time", // 上次同步检查时间戳
     ruleSyncEnable: "dy-refactor-rules-auto-sync", // 规则自动同步开关（默认开）
-    qualityAuto: "dy-refactor-quality-auto", // 自动最高画质开关（默认开；关闭 = 不执行）
+    qualityAuto: "dy-refactor-quality-auto", // 自动最高画质开关（默认关；点画质档位会重载视频流，点进视频偶发加载圈）
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.4.3"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.4.4"; // 面板标题版本号：发版时同步更新
 
-  /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
+  /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
-    return gv(KEY.qualityAuto, true) !== false;
+    return gv(KEY.qualityAuto, false) === true;
   }
   /** 是否自动跳过视频内被标记为营销/广告的章节（默认开启） */
   function isChapterSkipEnabled() {
@@ -1677,6 +1683,7 @@
     } catch (e) { return false; }
   }
   function processResponseSync(meta, text, rules, opts) {
+    if (meta && meta.scope === "xhr-userHome") return { text: text, removed: 0, total: 0, hits: [] };
     var t0 = Date.now();
     var data = toJSON(text);
     if (typeof text === "string" && text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromList(meta, data);
@@ -1692,6 +1699,7 @@
 
   /** 异步处理（fetch 路径）；无 await 型函数规则时自动退化到同步实现 */
   async function processResponseAsync(meta, text, rules, opts) {
+    if (meta && meta.scope === "xhr-userHome") return { text: text, removed: 0, total: 0, hits: [] };
     if (!hasAsyncFunctionRule(rules)) return processResponseSync(meta, text, rules, opts);
     var t0 = Date.now();
     var data = toJSON(text);
@@ -2384,7 +2392,8 @@
       try { req = captureFetchRequest(input, init); } catch (e) { req = null; }
       var meta = req ? classify(req.url) : null;
       var rules = getRules();
-      var wantFilter = !!(meta && filterEnabled() && rules.length);
+      // 所有用户主页列表不过滤（避免整页被移空导致无限逐页加载），只按需收集章节数据
+      var wantFilter = !!(meta && meta.scope !== "xhr-userHome" && filterEnabled() && rules.length);
       var wantChapter = isChapterSkipEnabled() && !!req && isChapterApiUrl(req.url);
       if (!wantFilter && !wantChapter) return rawFetch.apply(this, arguments);
       return rawFetch.apply(this, arguments).then(function (response) {
@@ -2498,7 +2507,7 @@
   function installXhrInstanceHook(xhr, req) {
     if (!req || xhr.__dyInstalled) return;
     var meta = classify(req.url);
-    var filterOn = !!(meta && filterEnabled() && getRules().length);
+    var filterOn = !!(meta && meta.scope !== "xhr-userHome" && filterEnabled() && getRules().length);
     var chapterOn = isChapterSkipEnabled() && isChapterApiUrl(req.url);
     if (!filterOn && !chapterOn) return;
     xhr.__dyInstalled = true;
@@ -3471,7 +3480,7 @@
     }
     el("dy-rf-tab-quality").innerHTML =
       '<div class="row"><label class="lb">自动最高画质</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (enabled ? "on" : '') + '" data-act="toggle-quality-auto" data-on="' + (enabled ? "1" : "0") + '">' + (enabled ? "已开启（点击关闭）" : "不执行（点击开启）") + '</button>' +
-      '<p class="hint" style="margin-left:0">开启后：每个视频成为当前播放时，脚本读取播放器画质菜单里该视频实际可选的档位，自动点击最高的一档（只有真有 2K/4K 流的视频菜单里才会出现 2K/4K 选项）；高画质卡加载超过 7 秒会自动点回 1080P。手动点一次播放器画质菜单后，本视频不再自动切换。<br>关闭后（不执行）：脚本不自动切换画质，也不写任何画质配置，完全交给播放器自己决定。</p></div></div>' +
+      '<p class="hint" style="margin-left:0">默认关闭（切画质会让播放器重载视频流，点进视频后可能出现加载圈；需要时再开启）。开启后：当前视频稳定播放 2 秒且你 1.5 秒未操作，脚本才读取播放器画质菜单里该视频实际可选的档位并点击最高一档；高画质卡加载超过 7 秒会自动点回 1080P。手动点一次播放器画质菜单后，本视频不再自动切换。<br>关闭后（不执行）：脚本不自动切换画质，也不写任何画质配置，完全交给播放器自己决定。</p></div></div>' +
       '<div class="row"><label class="lb">生效状态</label><div style="flex:1;padding-top:6px">' + status + '</div></div>' +
       (function () {
         var chapOn = isChapterSkipEnabled();

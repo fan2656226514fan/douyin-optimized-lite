@@ -424,10 +424,9 @@ async function runV2Tests() {
   const userHomeBridge = API.ensureNonEmptyBridge(userHomeMeta, prAll, rawAll);
   ok("用户主页/合集/搜索等非竖向 feed 不启用兜底", !userHomeBridge.bridge && userHomeBridge.text === prAll.text);
   const userHomeAll = API.processResponseSync(userHomeMeta, rawAll, ruleAll, { stats: false });
-  ok("用户主页整页全命中时整页保留（避免页面逐页加载卡住）", userHomeAll.removed === 0 && userHomeAll.text === rawAll);
   const rawPart = JSON.stringify({ aweme_list: [mkAweme("b1", "广告", false), mkAweme("b2", "美食教程", false)], has_more: 1, status_code: 0 });
   const userHomePart = API.processResponseSync(userHomeMeta, rawPart, ruleAll, { stats: false });
-  ok("用户主页部分命中仍正常过滤", userHomePart.removed === 1 && JSON.parse(userHomePart.text).aweme_list.length === 1);
+  ok("所有用户主页列表彻底不过滤（整页全命中/部分命中都不改响应）", userHomeAll.removed === 0 && userHomeAll.text === rawAll && userHomePart.removed === 0 && userHomePart.text === rawPart);
   ok("原始空列表找不到兜底时返回原结果", (function () { const r = API.ensureNonEmptyBridge(tabMeta, { text: rawEmpty, removed: 1, total: 1, hits: [] }, JSON.stringify({ aweme_list: [], has_more: 1 })); return !r.bridge && r.text === rawEmpty; })());
 
   // v2.4.0 自动跳过视频内营销章节
@@ -476,11 +475,11 @@ async function runV2Tests() {
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");
   ok("guessGearTypeFromText 仍可用于自动画质菜单识别", API.guessGearTypeFromText("高清 1080P") === 1 && API.guessGearTypeFromText("超清 4K") === -2);
-  ok("isQualityAutoEnabled: 未设置时默认执行", API.isQualityAutoEnabled() === true);
-  store["dy-refactor-quality-auto"] = false;
-  ok("isQualityAutoEnabled: 设为 false 时不执行", API.isQualityAutoEnabled() === false);
+  ok("isQualityAutoEnabled: 未设置时默认关闭", API.isQualityAutoEnabled() === false);
+  store["dy-refactor-quality-auto"] = true;
+  ok("isQualityAutoEnabled: 设为 true 时执行", API.isQualityAutoEnabled() === true);
   delete store["dy-refactor-quality-auto"];
-  ok("isQualityAutoEnabled: 删除后恢复默认执行", API.isQualityAutoEnabled() === true);
+  ok("isQualityAutoEnabled: 删除后恢复默认关闭", API.isQualityAutoEnabled() === false);
 
   // 自动最高画质（v2.2.0）
   console.log("\n== v2.2.0 自动最高画质 ==");
