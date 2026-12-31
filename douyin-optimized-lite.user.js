@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.8.1
+// @version      2.9.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,13 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.9.0（A2 主色 + B1 章节提示框精确复刻）：
+ *   - 设置面板应用 A2 配色：蓝 #165DFF 管选中 / 主按钮 / 开关 / 徽标，橙 #FF7D00 只管营销章节；
+ *     浅色默认，白阶 + 1px 细线 + 字重分层，无渐变发光。
+ *   - 章节提示框按 B1 精确复刻：深炭灰半透明横幅 + 左橙竖条 + 34px 实心橙圆黑字倒计时 +
+ *     两行文案与贴底细进度条 +「立即跳过 / 不跳过视频 / ×」三控件，三态左边框区分，
+ *     钳制在视频区域内，窗口与全屏一致。
  *
  * v2.8.1（提示框紧凑化避免遮挡视频）：
  *   - 章节提示框改为两行窄版（max-width 196px、半透明深底细描边），文案压缩为「营销章节 · 3s」，
@@ -291,7 +298,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.8.1"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.9.0"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2568,18 +2575,33 @@
   }
 
   var CHAPTER_TOAST_CSS =
-    "#dy-rf-chapter-toast{position:fixed;right:14px;bottom:76px;z-index:2147483647;display:flex;flex-direction:column;align-items:flex-start;gap:6px;max-width:196px;min-width:146px;background:rgba(31,35,41,.88);color:#fff;padding:8px 10px;border:1px solid rgba(255,255,255,.12);border-radius:7px;font:12px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.28);pointer-events:none;opacity:0;transition:opacity .18s,background .15s}" +
+    "#dy-rf-chapter-toast{position:fixed;right:14px;bottom:76px;z-index:2147483647;display:flex;align-items:center;gap:10px;" +
+    "width:max-content;max-width:min(430px,calc(100vw - 24px));background:rgba(28,30,37,.82);backdrop-filter:blur(6px);" +
+    "color:#F2F3F5;padding:9px 10px 9px 12px;border:1px solid rgba(255,255,255,.12);border-left:3px solid #FF7D00;border-radius:6px;" +
+    "font:12px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.48);" +
+    "pointer-events:none;opacity:0;transition:opacity .18s,background .16s,border-left-color .18s}" +
     "\n#dy-rf-chapter-toast.show{opacity:1;pointer-events:auto}" +
-    "\n#dy-rf-chapter-toast.show:hover{background:rgba(31,35,41,.96)}" +
-    "\n#dy-rf-chapter-toast span{font-weight:600;color:#fff;white-space:nowrap}" +
-    "\n#dy-rf-chapter-toast .dy-rf-chapter-row{display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px}" +
-    "\n#dy-rf-chapter-toast .dy-rf-chapter-actions{display:flex;align-items:center;gap:4px;width:100%}" +
-    "\n#dy-rf-chapter-toast button.undo{border:0;background:#ff7d00;color:#1f2329;cursor:pointer;font:600 11.5px system-ui,-apple-system,'Microsoft YaHei',sans-serif;padding:4px 9px;border-radius:4px}" +
-    "\n#dy-rf-chapter-toast button.undo:hover{background:#ff9a3d}" +
-    "\n#dy-rf-chapter-toast button.close{border:0;background:transparent;color:#86909c;cursor:pointer;font:15px/1 system-ui,sans-serif;padding:1px 3px;margin-left:auto}" +
-    "\n#dy-rf-chapter-toast button.close:hover{color:#fff}" +
-    "\n#dy-rf-chapter-toast button.ignore{border:0;background:transparent;color:#c9cdd4;cursor:pointer;font:11px system-ui,-apple-system,'Microsoft YaHei',sans-serif;padding:3px 4px}" +
-    "\n#dy-rf-chapter-toast button.ignore:hover{color:#fff}";
+    "\n#dy-rf-chapter-toast.show:hover{background:rgba(28,30,37,.94)}" +
+    "\n#dy-rf-chapter-toast.manual{border-left-color:#165DFF}" +
+    "\n#dy-rf-chapter-toast.skipped{border-left-color:#38C793}" +
+    "\n#dy-rf-chapter-toast .ct-count{width:34px;height:34px;flex:none;border-radius:50%;border:1.5px solid #FF7D00;" +
+    "background:#FF7D00;color:#1D2129;display:flex;align-items:center;justify-content:center;" +
+    "font:600 12px 'DIN Alternate','Bahnschrift','SF Mono',Consolas,system-ui,sans-serif;font-variant-numeric:tabular-nums}" +
+    "\n#dy-rf-chapter-toast .ct-body{flex:1;min-width:0}" +
+    "\n#dy-rf-chapter-toast .ct-title{font-size:12.5px;font-weight:600;line-height:17px;color:#fff;white-space:nowrap}" +
+    "\n#dy-rf-chapter-toast .ct-sub{margin-top:2px;font-size:10.5px;line-height:15px;color:#A3AAB8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}" +
+    "\n#dy-rf-chapter-toast .ct-bar{margin-top:6px;height:2px;background:rgba(255,255,255,.14);border-radius:1px;overflow:hidden}" +
+    "\n#dy-rf-chapter-toast .ct-bar i{display:block;height:100%;background:#FF7D00;transition:width .35s linear}" +
+    "\n#dy-rf-chapter-toast .ct-acts{display:flex;align-items:center;gap:5px;flex:none}" +
+    "\n#dy-rf-chapter-toast .ct-btn{border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#F2F3F5;" +
+    "border-radius:4px;padding:5px 8px;font-size:10.5px;line-height:15px;white-space:nowrap;cursor:pointer;font-family:inherit}" +
+    "\n#dy-rf-chapter-toast .ct-btn:hover{background:rgba(255,255,255,.14)}" +
+    "\n#dy-rf-chapter-toast .ct-btn:focus-visible{outline:2px solid #FFA23A;outline-offset:2px}" +
+    "\n#dy-rf-chapter-toast .ct-btn.primary{background:#FF7D00;border-color:#FF7D00;color:#1D2129;font-weight:600}" +
+    "\n#dy-rf-chapter-toast .ct-btn.primary:hover{background:#FFA23A}" +
+    "\n#dy-rf-chapter-toast .ct-btn.ghost{border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);" +
+    "color:#F2F3F5;font-size:14px;line-height:1;padding:4px 7px;border-radius:4px}" +
+    "\n#dy-rf-chapter-toast.notice .ct-count,#dy-rf-chapter-toast.notice .ct-bar{display:none}";
   function ensureChapterToastStyle() {
     if (el("dy-rf-chapter-toast-style")) return;
     try {
@@ -2632,8 +2654,9 @@
       if (!t || t.className.indexOf("show") === -1) return;
       var r = chapterToastAnchorRect(chapterToastVideo || activeVideoEl());
       if (!r) return;
+      if (t) t.style.maxWidth = Math.min(430, Math.max(140, r.width - 24)) + "px";
       var tr = t.getBoundingClientRect();
-      var tw = tr.width || t.offsetWidth || 220;
+      var tw = tr.width || t.offsetWidth || 296;
       var th = tr.height || t.offsetHeight || 40;
       var pos = chapterToastCoords(r, tw, th);
       t.style.left = Math.round(pos.left) + "px";
@@ -2658,15 +2681,17 @@
         t.id = "dy-rf-chapter-toast";
         (doc.body || doc.documentElement).appendChild(t);
       }
+      t.className = "notice";
       t.textContent = "";
-      var row = doc.createElement("div");
-      row.className = "dy-rf-chapter-row";
-      var span = doc.createElement("span");
-      span.textContent = text;
-      row.appendChild(span);
+      var body = doc.createElement("div");
+      body.className = "ct-body";
+      var title = doc.createElement("div");
+      title.className = "ct-title";
+      title.textContent = text;
+      body.appendChild(title);
       var closeBtn = doc.createElement("button");
       closeBtn.type = "button";
-      closeBtn.className = "close";
+      closeBtn.className = "ct-btn ghost";
       closeBtn.textContent = "×";
       closeBtn.title = "关闭提示";
       closeBtn.setAttribute("aria-label", "关闭提示");
@@ -2674,9 +2699,12 @@
         try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
         hideChapterToast();
       }, false);
-      row.appendChild(closeBtn);
-      t.appendChild(row);
-      t.className = "show";
+      var acts = doc.createElement("div");
+      acts.className = "ct-acts";
+      acts.appendChild(closeBtn);
+      t.appendChild(body);
+      t.appendChild(acts);
+      t.className = "notice show";
       positionChapterToast();
       if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
       chapterToastPosTimer = setInterval(positionChapterToast, 300);
@@ -2764,40 +2792,62 @@
         (doc.body || doc.documentElement).appendChild(t);
       }
       t.textContent = "";
-      var row1 = doc.createElement("div");
-      row1.className = "dy-rf-chapter-row";
-      var row2 = doc.createElement("div");
-      row2.className = "dy-rf-chapter-actions";
-      var span = doc.createElement("span");
-      span.textContent = mode === "countdown" ? "营销章节 · " + chapterSkipDelay() + "s"
-        : mode === "manual" ? "营销章节 · 仅提示" : "已跳过营销章节";
-      row1.appendChild(span);
+      var delay = chapterSkipDelay();
+      var startMs = info && chapterNum(info.start) !== null ? chapterNum(info.start) : 0;
+      var endMs = info && chapterNum(info.end) !== null ? chapterNum(info.end) : (target ? Math.round(target * 1000) : 0);
+      var rangeText = chapterFmtSec(startMs) + "-" + chapterFmtSec(endMs);
+      var full = Math.max(1, delay || 3);
+
+      // B1：34px 实心橙圆黑字秒数 + 两行文案与贴底细进度条 + 三按钮
+      var count = doc.createElement("div");
+      count.className = "ct-count";
+      count.textContent = (mode === "countdown" ? delay : "3") + "s";
+
+      var body = doc.createElement("div");
+      body.className = "ct-body";
+      var title = doc.createElement("div");
+      title.className = "ct-title";
+      title.textContent = mode === "skipped" ? "已跳过营销章节" : "检测到营销章节";
+      var sub = doc.createElement("div");
+      sub.className = "ct-sub";
+      sub.textContent = mode === "skipped" ? "撤销后仅提示 · " + rangeText
+        : mode === "manual" ? "仅提示不自动跳 · " + rangeText
+        : delay + "s 后自动跳过 · " + rangeText;
+      var bar = doc.createElement("div");
+      bar.className = "ct-bar";
+      var barFill = doc.createElement("i");
+      barFill.style.width = (mode === "skipped" ? 0 : 100) + "%";
+      bar.appendChild(barFill);
+      body.appendChild(title);
+      body.appendChild(sub);
+      body.appendChild(bar);
+
+      var acts = doc.createElement("div");
+      acts.className = "ct-acts";
       var btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = "undo";
-      btn.textContent = mode === "countdown" ? "跳过" : mode === "manual" ? "跳过" : "撤销";
+      btn.className = "ct-btn primary";
+      btn.textContent = mode === "skipped" ? "撤销" : "立即跳过";
       btn.addEventListener("click", function (e) {
         try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
         if (chapterToastAction) chapterToastAction();
       }, false);
-      row2.appendChild(btn);
-      if (mode === "countdown" || mode === "manual") {
-        var igBtn = doc.createElement("button");
-        igBtn.type = "button";
-        igBtn.className = "ignore";
-        igBtn.textContent = "不跳";
-        igBtn.title = "不跳此视频（加入章节跳过例外）";
-        igBtn.addEventListener("click", function (e) {
-          try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
-          try { chapterAddIgnoreId(info && info.id ? info.id : (chapterToastInfo && chapterToastInfo.id)); } catch (e2) {}
-          hideChapterToast();
-          showChapterNotice("已加入例外", 2200);
-        }, false);
-        row2.appendChild(igBtn);
-      }
+      acts.appendChild(btn);
+      var igBtn = doc.createElement("button");
+      igBtn.type = "button";
+      igBtn.className = "ct-btn";
+      igBtn.textContent = "不跳过视频";
+      igBtn.title = "本视频不再提示与跳过（加入章节跳过例外）";
+      igBtn.addEventListener("click", function (e) {
+        try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
+        try { chapterAddIgnoreId(info && info.id ? info.id : (chapterToastInfo && chapterToastInfo.id)); } catch (e2) {}
+        hideChapterToast();
+        showChapterNotice("已加入例外", 2200);
+      }, false);
+      acts.appendChild(igBtn);
       var closeBtn = doc.createElement("button");
       closeBtn.type = "button";
-      closeBtn.className = "close";
+      closeBtn.className = "ct-btn ghost";
       closeBtn.textContent = "×";
       closeBtn.title = "关闭提示";
       closeBtn.setAttribute("aria-label", "关闭提示");
@@ -2807,10 +2857,13 @@
         if (mode !== "skipped" && chapterPromptShown) { try { chapterPromptShown.set(v, key); } catch (e2) {} }
         hideChapterToast();
       }, false);
-      row1.appendChild(closeBtn);
-      t.appendChild(row1);
-      t.appendChild(row2);
-      t.className = "show";
+      acts.appendChild(closeBtn);
+
+      t.appendChild(count);
+      t.appendChild(body);
+      t.appendChild(acts);
+      t.setAttribute("aria-live", "polite");
+      t.className = mode + " show";
       positionChapterToast();
       if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
       chapterToastPosTimer = setInterval(positionChapterToast, 300);
@@ -2828,7 +2881,9 @@
             }
           } catch (e) {}
           if (left <= 0) { countdownAction(true); return; }
-          span.textContent = "营销章节 · " + left + "s";
+          count.textContent = left + "s";
+          sub.textContent = left + "s 后自动跳过 · " + rangeText;
+          barFill.style.width = Math.round(left / full * 100) + "%";
           chapterCountdownTimer = setTimeout(function () { tick(left - 1); }, 1000);
         };
         tick(chapterSkipDelay());
@@ -3270,12 +3325,13 @@
   }
   var CSS = [
     "#dy-rf-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2147483647;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;pointer-events:auto}",
-    "#dy-rf-panel{width:min(860px,94vw);max-height:88vh;background:#fff;color:#222;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;font-size:13px}",
+    "#dy-rf-panel{--fn:#165DFF;--mk:#FF7D00;width:min(860px,94vw);max-height:88vh;background:#fff;color:#222;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;font-size:13px}",
+    "#dy-rf-panel :focus-visible{outline:2px solid var(--fn);outline-offset:2px}",
     "#dy-rf-panel header{padding:14px 18px;background:#1f2329;color:#fff;display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:600}",
     "#dy-rf-panel header button{background:transparent;border:0;color:#fff;font-size:20px;cursor:pointer;line-height:1}",
     "#dy-rf-tabs{display:flex;border-bottom:1px solid #e5e6eb;background:#f7f8fa}",
     "#dy-rf-tabs button{flex:1;padding:11px;background:transparent;border:0;cursor:pointer;font-size:13px;color:#4e5969;border-bottom:2px solid transparent}",
-    "#dy-rf-tabs button.on{color:#165dff;border-bottom-color:#165dff;background:#fff;font-weight:600}",
+    "#dy-rf-tabs button.on{color:var(--fn);border-bottom-color:var(--fn);background:#fff;font-weight:600}",
     "#dy-rf-body{padding:16px 18px;overflow:auto;flex:1}",
     "#dy-rf-panel footer{padding:12px 18px;border-top:1px solid #e5e6eb;display:flex;justify-content:flex-end;gap:8px;background:#fafbfc}",
     "#dy-rf-panel .row{margin-bottom:12px;display:flex;align-items:flex-start;gap:10px}",
@@ -3283,20 +3339,21 @@
     "#dy-rf-panel input[type=text],#dy-rf-panel textarea,#dy-rf-panel select{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #c9cdd4;border-radius:5px;font-size:13px;font-family:inherit}",
     "#dy-rf-panel textarea{min-height:78px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px}",
     "#dy-rf-panel .btn{padding:7px 14px;border:1px solid #c9cdd4;background:#fff;border-radius:5px;cursor:pointer;font-size:13px}",
-    "#dy-rf-panel .btn.primary{background:#165dff;border-color:#165dff;color:#fff}",
+    "#dy-rf-panel .btn.primary{background:var(--fn);border-color:var(--fn);color:#fff;font-weight:600}",
     "#dy-rf-panel .btn.danger{color:#f53f3f;border-color:#f5b7b7}",
     "#dy-rf-panel .btn.sm{padding:4px 9px;font-size:12px}",
-    "#dy-rf-panel .btn.on{background:#165dff;border-color:#165dff;color:#fff}",
+    "#dy-rf-panel .btn.on{background:var(--fn);border-color:var(--fn);color:#fff}",
     "#dy-rf-panel .btn.off{background:#f2f3f5;color:#4e5969}",
+    "#dy-rf-panel .hit-badge{display:inline-block;min-width:30px;text-align:center;font:600 11px 'DIN Alternate',Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--fn);background:#E8F3FF;border-radius:3px;padding:0 5px;line-height:19px}",
     "#dy-rf-panel .hint{color:#86909c;font-size:12px;line-height:1.6;margin:4px 0 0 120px}",
     "#dy-rf-panel table{width:100%;border-collapse:collapse;font-size:12px}",
     "#dy-rf-panel th,#dy-rf-panel td{border-bottom:1px solid #e5e6eb;padding:7px 6px;text-align:left;vertical-align:middle;word-break:break-all}",
     "#dy-rf-panel th{background:#f7f8fa;color:#4e5969;font-weight:600}",
     "#dy-rf-panel .scopes{display:flex;flex-wrap:wrap;gap:6px}",
     "#dy-rf-panel .scopes button{border:1px solid #c9cdd4;background:#f7f8fa;color:#4e5969;padding:3px 9px;border-radius:4px;cursor:pointer;font-size:12px;font-family:inherit}",
-    "#dy-rf-panel .scopes button.on{background:#165dff;border-color:#165dff;color:#fff}",
+    "#dy-rf-panel .scopes button.on{background:var(--fn);border-color:var(--fn);color:#fff}",
     "#dy-rf-panel .tgl{border:1px solid #c9cdd4;background:#f7f8fa;color:#4e5969;padding:4px 12px;border-radius:4px;cursor:pointer;font-size:12px;font-family:inherit}",
-    "#dy-rf-panel .tgl.on{background:#165dff;border-color:#165dff;color:#fff}",
+    "#dy-rf-panel .tgl.on{background:var(--fn);border-color:var(--fn);color:#fff}",
     "#dy-rf-panel details{margin-top:14px;color:#4e5969;font-size:12px;line-height:1.7}",
     "#dy-rf-panel code{background:#f2f3f5;padding:1px 4px;border-radius:3px;font-family:ui-monospace,Consolas,monospace}",
     "#dy-rf-form{display:none;border:1px solid #e5e6eb;border-radius:6px;padding:14px;margin:12px 0;background:#fafbfc}",
