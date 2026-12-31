@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.6.0
+// @version      2.6.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.6.1（统一所有章节提示到视频右下角）：
+ *   - 手动跳过后的「已跳过营销章节」和撤销后的「已撤销跳过：之后仅提示」此前走了页面顶部通用 toast；
+ *     现统一走视频右下角的章节提示框（带 × 关闭），窗口/全屏均限定在视频区域内。
  *
  * v2.6.0（进入营销章节改为倒计时提示，避免误跳）：
  *   - 不再一到营销章节就立刻 seek：先在视频右下角显示「检测到营销章节（3s 后自动跳过）[立即跳过][×]」，
@@ -259,7 +263,7 @@
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.6.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.6.1"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2413,6 +2417,41 @@
   var chapterFinishCountdownAction = null;
   var chapterToastMode = "";
 
+  /** 只在视频右下角显示纯提示 + 关闭按钮（不触发撤销/跳过） */
+  function showChapterNotice(text, ms) {
+    try {
+      hideChapterToast();
+      ensureChapterToastStyle();
+      var t = el("dy-rf-chapter-toast");
+      if (!t) {
+        t = doc.createElement("div");
+        t.id = "dy-rf-chapter-toast";
+        (doc.body || doc.documentElement).appendChild(t);
+      }
+      t.textContent = "";
+      var span = doc.createElement("span");
+      span.textContent = text;
+      t.appendChild(span);
+      var closeBtn = doc.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "close";
+      closeBtn.textContent = "×";
+      closeBtn.title = "关闭提示";
+      closeBtn.setAttribute("aria-label", "关闭提示");
+      closeBtn.addEventListener("click", function (e) {
+        try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
+        hideChapterToast();
+      }, false);
+      t.appendChild(closeBtn);
+      t.className = "show";
+      positionChapterToast();
+      if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
+      chapterToastPosTimer = setInterval(positionChapterToast, 300);
+      if (chapterToastTimer) clearTimeout(chapterToastTimer);
+      chapterToastTimer = setTimeout(hideChapterToast, ms || 2500);
+    } catch (e) { try { showToast(text); } catch (e2) {} }
+  }
+
   /** 真正把播放位置跳到章节结尾；fromManual=true 表示用户在手动模式里自己点的「跳过」 */
   function chapterDoSkip(v, key, cur, target, fromManual) {
     try {
@@ -2420,8 +2459,7 @@
       v.currentTime = target;
       log("营销章节：已跳过 " + key + "（" + cur.toFixed(1) + "s → " + target.toFixed(1) + "s，" + (fromManual ? "手动" : "倒计时自动") + "）");
       if (fromManual) {
-        hideChapterToast();
-        showToast("已跳过营销章节");
+        showChapterNotice("已跳过营销章节", 2500);
       } else {
         showChapterSkipToast(v, key, cur, "skipped", target, null);
       }
@@ -2459,7 +2497,7 @@
             if (chapterPromptShown) { try { chapterPromptShown.delete(v); } catch (e) {} }
             if (v && isFinite(prevTime)) v.currentTime = prevTime;
             log("营销章节：已撤销跳过 " + key + "，回到 " + prevTime.toFixed(1) + "s（之后仅提示不自动跳）");
-            showToast("已撤销跳过：之后仅提示");
+            showChapterNotice("已撤销跳过：之后仅提示", 2500);
           } catch (e) { warn("撤销跳过失败", e); }
           hideChapterToast();
         };
