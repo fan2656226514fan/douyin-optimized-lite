@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.12.1
+// @version      2.13.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,6 +64,14 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.13.0（试运行模式 + 最近命中快照 + 误杀一键放行）：
+ *   - 试运行开关（默认关）：命中视频只打视觉角标显示规则名，不移除、不写屏蔽统计、不触发补页；
+ *     仅加属性/CSS（pointer-events:none），不隐藏、不静音、不改响应数据。
+ *   - 最近命中快照（sessionStorage，最多 30 条）：记录标题/作者/UUID/命中规则/模式，
+ *     可在「记录与复盘」一键放行该视频或作者。
+ *   - 放行例外（GM 持久，最多 100 条）：支持视频 ID / 作者昵称 / UID，命中即跳过全部过滤规则；
+ *     规则更新后清缓存逻辑保持不变。
  *
  * v2.12.1（规则收紧与判定引擎 P1/P2）：
  *   - P1-2 收紧 14 条高误杀规则（mate/花粉/米粉/提了/保养/第N集/小说/省名全名/底层逻辑等），
@@ -358,10 +366,13 @@
     chapterIgnoreAuthors: "dy-refactor-chapter-ignore-authors", // 章节跳过例外：作者昵称
     chapterCountdown: "dy-refactor-chapter-countdown", // 倒计时秒数 2/3/5，0=只提示不自动跳
     chapterStats: "dy-refactor-chapter-stats", // 营销章节跳过统计与最近记录
-    pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
+    pendingRules: "dy-refactor-pending-rules", // 待确认的远程规则更新（差异预览）
+    dryRun: "dy-refactor-filter-dry-run", // 试运行：命中只标记不实际移除（默认关）
+    allowList: "dy-refactor-filter-allowlist", // 误杀放行例外（作者/UID/视频 ID，GM 持久）
+    snapshots: "dy-refactor-filter-snapshots" // 最近命中快照（sessionStorage，刷新保留、关标签页清零）
   }
 
-  var SCRIPT_VERSION = "2.12.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.13.0"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -567,16 +578,41 @@
         '<span class="log-main"><b>' + esc(r.label || r.id || "营销章节") + '</b> · ' + esc(r.mode || "") + '</span>' +
         '<span class="log-tc">' + esc(chapterFmtSec(r.start) + "-" + chapterFmtSec(r.end)) + '</span></div>';
     }).join("") : '<p class="hint">还没有跳过记录。</p>';
+    var snaps = getSnapshots().slice(0, 10);
+    var snapHtml = snaps.length ? snaps.map(function (s) {
+      var title = s.desc || ("视频 " + (s.id || ""));
+      var who = s.nick ? " @" + s.nick : "";
+      var acts = (s.id ? '<button type="button" class="btn sm" data-act="allow-add" data-kind="uuid" data-val="' + esc(s.id) + '">放行此视频</button>' : '') +
+        (s.nick ? '<button type="button" class="btn sm" data-act="allow-add" data-kind="author" data-val="' + esc(s.nick) + '">放行作者</button>' : '');
+      return '<div class="log-row"><span class="log-time">' + esc(fmtClock(s.ts)) + '</span>' +
+        '<span class="log-main"><b>' + esc(title) + '</b>' + esc(who) + '<br><span class="hint">' + esc(s.rule) + (s.mode === "dry" ? " · 试运行" : "") + '</span></span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' + acts + '</span></div>';
+    }).join("") : '<p class="hint">暂无命中快照。开启试运行或正常过滤命中视频后，这里会显示标题、作者与命中规则，可一键放行。</p>';
+    var allow = getAllowList();
+    var allowHtml = allow.length ? allow.slice(0, 12).map(function (a, idx) {
+      var kind = a.type === "author" ? "作者" : (a.type === "uid" ? "UID" : "视频");
+      return '<div class="log-row"><span class="log-time">' + esc(kind) + '</span>' +
+        '<span class="log-main"><b>' + esc(a.value) + '</b></span>' +
+        '<button type="button" class="btn sm danger" data-act="allow-del" data-val="' + idx + '">移除</button></div>';
+    }).join("") : '<p class="hint">暂无放行例外。在上方命中快照点「放行此视频 / 放行作者」即可加入。</p>';
     box.innerHTML =
-      '<div class="page-head"><h1>记录与复盘</h1><p>看清挡掉了什么，误杀时直接停用规则</p></div>' +
+      '<div class="page-head"><h1>记录与复盘</h1><p>看清挡掉了什么，误杀时一键放行</p></div>' +
       '<div class="stat-strip">' +
         '<div><div class="stat-k">累计屏蔽视频</div><div class="stat-v">' + st.total + '<small>条</small></div></div>' +
         '<div><div class="stat-k">跳过营销章节</div><div class="stat-v accent">' + cTotal + '<small>段</small></div></div>' +
         '<div><div class="stat-k">章节省下</div><div class="stat-v">' + esc(chapterSavedText(cSaved)) + '</div></div>' +
         '<button type="button" class="btn sm danger" data-act="stats-reset">统计清零</button>' +
       '</div>' +
+      (isDryRun() ? '<div class="block-note" style="margin:0 0 12px;color:var(--accent-text)">试运行中：命中视频只显示角标，不实际移除、不计入累计屏蔽数。</div>' : '') +
       '<section class="block"><div class="block-head"><h2>按规则分布</h2><span class="sp"></span><span class="hint" style="margin:0">点击跳转到对应规则</span></div>' +
         '<div class="bars">' + bars + '</div></section>' +
+      '<section class="block"><div class="block-head"><h2>最近命中快照</h2><span class="sp"></span><span class="chip-count">近 10 条</span></div>' +
+        '<div class="log-list">' + snapHtml + '</div>' +
+        '<div class="block-note">快照存本标签页 sessionStorage（刷新保留、关闭标签页清零），最多 30 条。</div></section>' +
+      '<section class="block"><div class="block-head"><h2>放行例外</h2><span class="sp"></span><span class="chip-count">' + allow.length + ' 条</span>' +
+        (allow.length ? '<button type="button" class="btn sm danger" data-act="allow-clear">清空</button>' : '') + '</div>' +
+        '<div class="log-list">' + allowHtml + '</div>' +
+        '<div class="block-note">放行例外持久保存在 GM 存储；命中作者/UID/视频 ID 的视频将跳过全部过滤规则。</div></section>' +
       '<section class="block"><div class="block-head"><h2>最近命中规则</h2><span class="sp"></span><span class="chip-count">近 8 条</span></div>' +
         '<div class="log-list">' + recentHtml + '</div></section>' +
       '<section class="block"><div class="block-head"><h2>章节跳过明细</h2><span class="sp"></span><span class="chip-count">近 6 条</span></div>' +
@@ -2066,13 +2102,31 @@
     return (rule && (rule.uuid || rule.name)) || "unknown";
   }
 
-  /** 同步过滤一个响应对象里的列表，返回 {removed,total,hits,allHits}（hits=首条命中用于计数，allHits=全部命中用于复盘） */
+  /** 命中统一处理：记录归因与快照；试运行时只标记不移除（返回 false） */
+  function applyListHit(info, rule, hitAll, meta, dry, out) {
+    var rid = ruleId(rule);
+    var entries = hitAll && hitAll.length ? hitAll : [rid];
+    out.hits.push(rid);
+    for (var j = 0; j < entries.length; j++) out.allHits.push(entries[j]);
+    noteFilterSnapshot(info, rid, entries, meta ? meta.scope : "?", dry);
+    if (dry) {
+      out.dryHits.push({ id: info.awemeId ? String(info.awemeId) : "", nick: info.nickname || "", rule: rid });
+      return false;
+    }
+    return true;
+  }
+
+  /** 同步过滤一个响应对象里的列表，返回 {removed,total,hits,allHits,dryHits} */
   function processListSync(meta, data, rules) {
     var list = getListRef(meta, data);
-    if (!list) return { removed: 0, total: 0, hits: [], allHits: [] };
-    var total = 0, removed = 0, hits = [], allHits = [];
+    if (!list) return { removed: 0, total: 0, hits: [], allHits: [], dryHits: [] };
+    var total = 0, removed = 0;
+    var out = { hits: [], allHits: [], dryHits: [] };
+    var dry = isDryRun();
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
+      var outerInfo = parseAwemeInfo(extractAweme(meta, item));
+      if (isAllowed(outerInfo)) continue;
       // 搜索结果的合集项：内部 mix_items 逐个过滤，全被过滤则移除整项
       if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
         total++;
@@ -2080,61 +2134,61 @@
         for (var k = 0; k < mixItems.length; k++) {
           var mi = mixItems[k];
           var infoMix = parseAwemeInfo(isObj(mi) && mi.aweme_info ? mi.aweme_info : mi);
+          if (isAllowed(infoMix)) continue;
           var hitMixAll = [];
           var ruleMix = checkRulesSync(rules, infoMix, meta.scope, hitMixAll);
-          if (ruleMix) {
-            mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix));
-            for (var mh = 0; mh < hitMixAll.length; mh++) allHits.push(hitMixAll[mh]);
+          if (ruleMix && applyListHit(infoMix, ruleMix, hitMixAll, meta, dry, out)) {
+            mixItems.splice(k--, 1); removed++;
           }
         }
-        if (mixItems.length === 0) list.splice(i--, 1);
+        if (mixItems.length === 0 && !dry) list.splice(i--, 1);
         continue;
       }
       total++;
-      var info = parseAwemeInfo(extractAweme(meta, item));
       var hitAll = [];
-      var ruleHit = checkRulesSync(rules, info, meta.scope, hitAll);
-      if (ruleHit) {
-        list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit));
-        for (var ah = 0; ah < hitAll.length; ah++) allHits.push(hitAll[ah]);
+      var ruleHit = checkRulesSync(rules, outerInfo, meta.scope, hitAll);
+      if (ruleHit && applyListHit(outerInfo, ruleHit, hitAll, meta, dry, out)) {
+        list.splice(i--, 1); removed++;
       }
     }
-    return { removed: removed, total: total, hits: hits, allHits: allHits };
+    return { removed: removed, total: total, hits: out.hits, allHits: out.allHits, dryHits: out.dryHits };
   }
 
   /** 异步过滤（fetch 路径，支持 await 自定义函数） */
   async function processListAsync(meta, data, rules) {
     var list = getListRef(meta, data);
-    if (!list) return { removed: 0, total: 0, hits: [], allHits: [] };
-    var total = 0, removed = 0, hits = [], allHits = [];
+    if (!list) return { removed: 0, total: 0, hits: [], allHits: [], dryHits: [] };
+    var total = 0, removed = 0;
+    var out = { hits: [], allHits: [], dryHits: [] };
+    var dry = isDryRun();
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
+      var outerInfo = parseAwemeInfo(extractAweme(meta, item));
+      if (isAllowed(outerInfo)) continue;
       if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
         total++;
         var mixItems = item.aweme_mix_info.mix_items;
         for (var k = 0; k < mixItems.length; k++) {
           var mi = mixItems[k];
           var infoMix = parseAwemeInfo(isObj(mi) && mi.aweme_info ? mi.aweme_info : mi);
+          if (isAllowed(infoMix)) continue;
           var hitMixAll = [];
           var ruleMix = await checkRulesAsync(rules, infoMix, meta.scope, hitMixAll);
-          if (ruleMix) {
-            mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix));
-            for (var mh = 0; mh < hitMixAll.length; mh++) allHits.push(hitMixAll[mh]);
+          if (ruleMix && applyListHit(infoMix, ruleMix, hitMixAll, meta, dry, out)) {
+            mixItems.splice(k--, 1); removed++;
           }
         }
-        if (mixItems.length === 0) list.splice(i--, 1);
+        if (mixItems.length === 0 && !dry) list.splice(i--, 1);
         continue;
       }
       total++;
-      var info = parseAwemeInfo(extractAweme(meta, item));
       var hitAll = [];
-      var ruleHit = await checkRulesAsync(rules, info, meta.scope, hitAll);
-      if (ruleHit) {
-        list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit));
-        for (var ah = 0; ah < hitAll.length; ah++) allHits.push(hitAll[ah]);
+      var ruleHit = await checkRulesAsync(rules, outerInfo, meta.scope, hitAll);
+      if (ruleHit && applyListHit(outerInfo, ruleHit, hitAll, meta, dry, out)) {
+        list.splice(i--, 1); removed++;
       }
     }
-    return { removed: removed, total: total, hits: hits, allHits: allHits };
+    return { removed: removed, total: total, hits: out.hits, allHits: out.allHits, dryHits: out.dryHits };
   }
 
   /** 规则里是否含必须异步执行的自定义函数（函数体含 await / async 函数 / 同步无法编译） */
@@ -2179,12 +2233,13 @@
     if (typeof text === "string" && text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromList(meta, data);
     var res = processListSync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
+    if (isDryRun()) return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits, dryHits: res.dryHits };
     if (res.removed > 0) {
-      if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [] };
+      if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [], allHits: [], dryHits: [] };
       if (!opts || opts.stats !== false) addStats(res.hits);
-      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, allHits: res.allHits };
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, allHits: res.allHits, dryHits: [] };
     }
-    return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits };
+    return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits, dryHits: [] };
   }
 
   /** 异步处理（fetch 路径）；无 await 型函数规则时自动退化到同步实现 */
@@ -2196,12 +2251,13 @@
     if (typeof text === "string" && text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromList(meta, data);
     var res = await processListAsync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
+    if (isDryRun()) return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits, dryHits: res.dryHits };
     if (res.removed > 0) {
-      if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [] };
+      if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [], allHits: [], dryHits: [] };
       if (!opts || opts.stats !== false) addStats(res.hits);
-      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, allHits: res.allHits };
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, allHits: res.allHits, dryHits: [] };
     }
-    return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits };
+    return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits, dryHits: [] };
   }
 
   var recentRuleHits = []; // 最近命中规则复盘（内存，最多 30 条）
@@ -2223,7 +2279,13 @@
     } catch (e) {}
   }
   function report(meta, res) {
-    if (res && res.removed > 0) {
+    if (!res) return;
+    if (res.dryHits && res.dryHits.length) {
+      log("试运行 " + meta.scope + "：本页命中 " + res.dryHits.length + " 条（仅标记，未移除）");
+      noteRuleHits(meta, res.allHits && res.allHits.length ? res.allHits : res.hits);
+      return;
+    }
+    if (res.removed > 0) {
       log("过滤器 " + meta.scope + "：本次 " + res.total + " 个视频，移除 " + res.removed + " 个" + (lastFilterMs > 30 ? "，过滤耗时 " + lastFilterMs + "ms" : ""));
       noteRuleHits(meta, res.allHits && res.allHits.length ? res.allHits : res.hits);
     }
@@ -2233,6 +2295,136 @@
   function filterEnabled() {
     if (filterEnableCache === null) filterEnableCache = gv(KEY.filterEnable, true) !== false;
     return filterEnableCache;
+  }
+
+  /** 试运行模式：命中视频只加视觉角标提示，不实际移除、不写屏蔽统计 */
+  function isDryRun() {
+    return gv(KEY.dryRun, false) === true;
+  }
+  var DRY_HIT_CSS = "[data-dy-dry-hit]{outline:1px dashed rgba(255,159,67,.6);outline-offset:-1px}" +
+    "[data-dy-dry-hit]::after{content:'试运行 · ' attr(data-dy-dry-hit);position:absolute;top:6px;left:6px;z-index:30;" +
+    "pointer-events:none;padding:3px 7px;border-radius:4px;background:rgba(18,20,26,.88);border:1px solid #ff9f43;" +
+    "color:#ffb76b;font:600 11px/1.4 system-ui,sans-serif;max-width:calc(100% - 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
+
+  /** 误杀放行例外：视频 ID / 作者昵称 / UID，命中即跳过全部过滤规则（GM 持久，最多 100 条） */
+  var allowCache = null;
+  function getAllowList() {
+    if (allowCache) return allowCache;
+    var a = gv(KEY.allowList, []);
+    allowCache = Array.isArray(a) ? a.filter(function (e) { return e && e.type && e.value; }) : [];
+    return allowCache;
+  }
+  function saveAllowList(list) {
+    allowCache = Array.isArray(list) ? list.slice(0, 100) : [];
+    sv(KEY.allowList, allowCache);
+  }
+  function addAllowEntry(type, value) {
+    if (!value) return false;
+    if (type !== "author" && type !== "uid" && type !== "uuid") return false;
+    var v = String(value).trim();
+    if (!v) return false;
+    var list = getAllowList();
+    for (var i = 0; i < list.length; i++) if (list[i].type === type && list[i].value === v) return false;
+    list.unshift({ type: type, value: v, ts: Date.now() });
+    saveAllowList(list);
+    return true;
+  }
+  function removeAllowEntry(idx) {
+    var list = getAllowList();
+    if (idx < 0 || idx >= list.length) return;
+    list.splice(idx, 1);
+    saveAllowList(list);
+  }
+  function isAllowed(info) {
+    if (!info) return false;
+    var list = getAllowList();
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e.type === "uuid" && info.awemeId && String(info.awemeId) === e.value) return true;
+      if (e.type === "author" && info.nickname && String(info.nickname) === e.value) return true;
+      if (e.type === "uid" && info.uid && String(info.uid) === e.value) return true;
+    }
+    return false;
+  }
+
+  /** 最近命中快照：供误杀复盘与一键放行（sessionStorage，刷新保留、关标签页清零，最多 30 条） */
+  var snapMemory = null, snapDirty = false, snapFlushTimer = null;
+  function snapStoreGet() {
+    try { var a = JSON.parse(win.sessionStorage.getItem(KEY.snapshots)); return Array.isArray(a) ? a : []; }
+    catch (e) { return []; }
+  }
+  function snapStoreSet(a) {
+    try { win.sessionStorage.setItem(KEY.snapshots, JSON.stringify(a)); } catch (e) {}
+  }
+  function snapStoreClear() {
+    try { win.sessionStorage.removeItem(KEY.snapshots); } catch (e) {}
+  }
+  function getSnapshots() {
+    if (snapMemory) return snapMemory;
+    snapMemory = snapStoreGet();
+    return snapMemory;
+  }
+  function flushSnapshots() {
+    if (snapDirty && snapMemory) snapStoreSet(snapMemory);
+    snapDirty = false;
+    snapFlushTimer = null;
+  }
+  function noteFilterSnapshot(info, rule, allHits, scope, dry) {
+    if (!info || !rule) return;
+    var a = getSnapshots();
+    var id = info.awemeId ? String(info.awemeId) : "";
+    for (var i = a.length - 1; i >= 0; i--) {
+      if (id && a[i].id === id) { a.splice(i, 1); break; }
+    }
+    a.unshift({
+      ts: Date.now(), id: id,
+      nick: info.nickname ? String(info.nickname).slice(0, 40) : "",
+      uid: info.uid ? String(info.uid) : "",
+      desc: String(info.desc || "").replace(/\s+/g, " ").slice(0, 60),
+      rule: rule, allHits: (allHits || [rule]).slice(0, 5),
+      scope: scope || "?", mode: dry ? "dry" : "removed"
+    });
+    if (a.length > 30) a.length = 30;
+    snapDirty = true;
+    if (!snapFlushTimer) snapFlushTimer = setTimeout(flushSnapshots, 800);
+  }
+  function clearSnapshots() {
+    snapMemory = [];
+    snapDirty = false;
+    if (snapFlushTimer) { clearTimeout(snapFlushTimer); snapFlushTimer = null; }
+    snapStoreClear();
+  }
+
+  /** 试运行卡片角标：只加属性/CSS 提示，不改动 DOM 结构、不隐藏视频、不静音 */
+  var dryMarkTimer = null;
+  function dryRunMarkCards() {
+    try {
+      if (!isDryRun()) {
+        var st = doc.getElementById("dy-rf-dry-style");
+        if (st && st.parentNode) st.parentNode.removeChild(st);
+        var olds = doc.querySelectorAll("[data-dy-dry-hit]");
+        for (var o = 0; o < olds.length; o++) olds[o].removeAttribute("data-dy-dry-hit");
+        if (dryMarkTimer) { clearInterval(dryMarkTimer); dryMarkTimer = null; }
+        return;
+      }
+      if (!doc.getElementById("dy-rf-dry-style")) {
+        var style = doc.createElement("style");
+        style.id = "dy-rf-dry-style";
+        style.textContent = DRY_HIT_CSS;
+        (doc.head || doc.documentElement).appendChild(style);
+      }
+      var map = {};
+      var snaps = getSnapshots();
+      for (var i = 0; i < snaps.length; i++) {
+        if (snaps[i].mode === "dry" && snaps[i].id) map[snaps[i].id] = snaps[i].rule;
+      }
+      var cards = doc.querySelectorAll("[data-e2e-video-id]");
+      for (var j = 0; j < cards.length; j++) {
+        var id = String(cards[j].getAttribute("data-e2e-video-id") || "");
+        if (map[id]) cards[j].setAttribute("data-dy-dry-hit", map[id]);
+        else if (cards[j].hasAttribute("data-dy-dry-hit")) cards[j].removeAttribute("data-dy-dry-hit");
+      }
+    } catch (e) {}
   }
 
   /* ---------------- 样式微调 + 休息提醒屏蔽（v2.2.9） ---------------- */
@@ -4164,6 +4356,7 @@
         statsStoreClear();
         sv(KEY.chapterStats, undefined);
         recentRuleHits = [];
+        clearSnapshots();
         if (el("dy-rf-mask")) { renderStatsTab(); renderQualityTab(); }
         showToast("屏蔽统计与章节记录已清零");
         break;
@@ -4253,6 +4446,38 @@
         sv(KEY.filterEnable, draftFilterEnable);
         renderFilterTab();
         showToast("视频过滤器已" + (draftFilterEnable ? "启用" : "禁用"));
+        break;
+      case "f-dry-run":
+        sv(KEY.dryRun, !isDryRun());
+        dryRunMarkCards();
+        if (isDryRun()) dryMarkTimer = setInterval(dryRunMarkCards, 1000);
+        renderFilterTab();
+        if (el("dy-rf-mask")) renderStatsTab();
+        showToast(isDryRun() ? "试运行已开启：命中只打角标，不移除视频" : "试运行已关闭：恢复正常过滤");
+        break;
+      case "allow-add":
+        (function () {
+          var kind = node ? node.getAttribute("data-kind") : "uuid";
+          if (addAllowEntry(kind, val)) {
+            if (el("dy-rf-mask")) renderStatsTab();
+            showToast("已放行" + (kind === "author" ? "作者" : "视频") + "，刷新页面后生效");
+          } else showToast("该条目已在放行列表中");
+        })();
+        break;
+      case "allow-del":
+        removeAllowEntry(Number(val));
+        if (el("dy-rf-mask")) renderStatsTab();
+        showToast("已移除放行例外");
+        break;
+      case "allow-clear":
+        saveAllowList([]);
+        if (el("dy-rf-mask")) renderStatsTab();
+        showToast("放行例外已清空");
+        break;
+      case "snap-clear":
+        clearSnapshots();
+        if (el("dy-rf-mask")) renderStatsTab();
+        showToast("命中快照已清零");
         break;
       case "add":
         showForm(null);
@@ -5273,6 +5498,13 @@
         '<span class="sp"></span>' +
         '<button type="button" class="sw ' + (draftFilterEnable ? "on" : "") + '" data-act="f-enable" aria-label="启用视频过滤器"></button>' +
       '</div>' +
+      (function () {
+        var dry = isDryRun();
+        return '<section class="block"><div class="block-head"><h2>试运行</h2><span class="sp"></span>' +
+          '<span class="chip-state ' + (dry ? "accent" : "") + '">' + (dry ? "只标记，不移除" : "已关闭") + '</span></div>' +
+          '<div class="setting"><div class="setting-ctl"><button type="button" class="sw ' + (dry ? "on" : "") + '" data-act="f-dry-run" aria-label="试运行模式"></button></div>' +
+          '<div><div class="setting-title">命中视频只打角标提示</div><div class="setting-line">不移除视频、不写屏蔽统计；卡片左上角显示命中的规则名，可在「记录与复盘」一键放行误杀的作者或视频。</div></div></div></section>';
+      })() +
       '<div class="toolbar">' +
         '<button type="button" class="btn primary" data-act="add">+ 新增规则</button>' +
         '<div class="search ' + (ruleSearchQuery ? "has" : "") + '" id="dy-rf-search-wrap">' +
@@ -5615,6 +5847,9 @@
       loadChapterManualKeys();
       setInterval(chapterTick, 500);
       chapterTick();
+      // 每 1s：试运行模式给命中卡片打视觉角标（关闭时自动清样式与属性）
+      dryRunMarkCards();
+      if (isDryRun()) dryMarkTimer = setInterval(dryRunMarkCards, 1000);
     } catch (e) {
       warn("初始化失败", e);
     }
@@ -5709,7 +5944,19 @@
       detectAigc: detectAigc,
       detectProduct: detectProduct,
       guessGearTypeFromText: guessGearTypeFromText,
-      ATTRIBUTE_KEYS: ATTRIBUTE_KEYS
+      ATTRIBUTE_KEYS: ATTRIBUTE_KEYS,
+      isDryRun: isDryRun,
+      DRY_HIT_CSS: DRY_HIT_CSS,
+      dryRunMarkCards: dryRunMarkCards,
+      getAllowList: getAllowList,
+      saveAllowList: saveAllowList,
+      addAllowEntry: addAllowEntry,
+      removeAllowEntry: removeAllowEntry,
+      isAllowed: isAllowed,
+      getSnapshots: getSnapshots,
+      noteFilterSnapshot: noteFilterSnapshot,
+      flushSnapshots: flushSnapshots,
+      clearSnapshots: clearSnapshots
     });
   }
 })();

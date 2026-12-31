@@ -41,7 +41,8 @@ const win = {
   sessionStorage: Object.assign(
     Object.create({
       getItem(k) { return this._d[k] === undefined ? null : this._d[k]; },
-      setItem(k, v) { this._d[k] = String(v); }
+      setItem(k, v) { this._d[k] = String(v); },
+      removeItem(k) { delete this._d[k]; }
     }),
     { _d: {} }
   ),
@@ -907,5 +908,89 @@ async function runV2Tests() {
     ok("P2-1：checkRulesSync 收集全部命中但返回首条", first.uuid === "rule-A" && allHits.join(",") === "rule-A,rule-B");
     ok("P2-1：processResponseSync/report 保留全部命中归因", res.allHits && res.allHits.join(",") === "rule-A,rule-B" && recent[0].rule === "rule-B" && recent[1].rule === "rule-A");
   })();
+
+  // ---- v2.13.0：试运行模式 / 最近命中快照 / 误杀一键放行 ----
+  section("v2.13.0 试运行、快照与放行例外");
+  API.saveAllowList([]);
+  API.clearSnapshots();
+  store[API.KEY.dryRun] = false;
+  var adRule = { enable: true, uuid: "rule-test-ad", data: { scope: ["all"], ruleName: "desc", ruleValue: "广告" } };
+  var feedRaw = JSON.stringify({ aweme_list: [
+    { aweme_id: "A1", desc: "广告推广", author: { nickname: "测试号A", uid: "u1" } },
+    { aweme_id: "A2", desc: "普通视频", author: { nickname: "测试号B", uid: "u2" } }
+  ] });
+  ok("试运行默认关闭", API.isDryRun() === false);
+  ok("放行例外：类型校验、去重与 isAllowed 精确匹配",
+    API.addAllowEntry("author", "测试号A") === true &&
+    API.addAllowEntry("author", "测试号A") === false &&
+    API.addAllowEntry("bogus", "x") === false &&
+    API.isAllowed(API.parseAwemeInfo({ author: { nickname: "测试号A" } })) === true &&
+    API.isAllowed(API.parseAwemeInfo({ author: { nickname: "测试号A2" } })) === false);
+  (function () {
+    var r = API.processResponseSync({ scope: "xhr-tab", type: 1 }, feedRaw, [adRule]);
+    ok("作者放行例外生效：命中规则作者 video 不被移除", r.removed === 0 && JSON.parse(r.text).aweme_list.length === 2);
+    API.removeAllowEntry(0);
+    var r2 = API.processResponseSync({ scope: "xhr-tab", type: 1 }, feedRaw, [adRule]);
+    ok("移除放行例外后恢复正常过滤", r2.removed === 1 && JSON.parse(r2.text).aweme_list[0].aweme_id === "A2");
+  })();
+  ok("放行例外：UUID 放行生效", (function () {
+    API.addAllowEntry("uuid", "A1");
+    var r = API.processResponseSync({ scope: "xhr-tab", type: 1 }, feedRaw, [adRule]);
+    return r.removed === 0;
+  })());
+  API.saveAllowList([]);
+  ok("正常过滤写入命中快照（标题/作者/规则/模式）", (function () {
+    API.clearSnapshots();
+    API.processResponseSync({ scope: "xhr-tab", type: 1 }, feedRaw, [adRule]);
+    var s = API.getSnapshots();
+    API.flushSnapshots();
+    return s.length === 1 && s[0].id === "A1" && s[0].nick === "测试号A" && s[0].desc === "广告推广" &&
+      s[0].rule === "rule-test-ad" && s[0].mode === "removed" &&
+      Array.isArray(JSON.parse(win.sessionStorage.getItem(API.KEY.snapshots)));
+  })());
+  ok("同一视频重复命中快照去重", (function () {
+    API.processResponseSync({ scope: "xhr-tab", type: 1 }, feedRaw, [adRule]);
+    return API.getSnapshots().length === 1;
+  })());
+  (function () {
+    var totalBefore = JSON.parse(win.sessionStorage.getItem(API.KEY.stats) || '{"total":0}').total;
+    store[API.KEY.dryRun] = true;
+    var r = API.processResponseSync({ scope: "xhr-tab", type: 1 }, feedRaw, [adRule]);
+    API.report({ scope: "xhr-tab" }, r);
+    var totalAfter = JSON.parse(win.sessionStorage.getItem(API.KEY.stats) || '{"total":0}').total;
+    var snap = API.getSnapshots()[0];
+    ok("试运行：响应文本不变、removed=0、dryHits 记录命中", r.removed === 0 && r.text === feedRaw && r.dryHits.length === 1 && r.dryHits[0].id === "A1");
+    ok("试运行：不写屏蔽统计、快照改为 dry 模式、命中归因仍记录", totalAfter === totalBefore && snap.mode === "dry" && API.getRecentRuleHits()[0].rule === "rule-test-ad");
+    ok("试运行角标 CSS：只加视觉标记、pointer-events:none", API.DRY_HIT_CSS.includes("attr(data-dy-dry-hit)") && API.DRY_HIT_CSS.includes("pointer-events:none"));
+    // 卡片打标与清理
+    var attrs = { "data-e2e-video-id": "A1" };
+    var card = {
+      getAttribute(k) { return attrs[k] === undefined ? null : attrs[k]; },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      removeAttribute(k) { delete attrs[k]; }
+    };
+    var origQA = doc.querySelectorAll, origGE = doc.getElementById, origHA = doc.head.appendChild;
+    doc.querySelectorAll = function (sel) { return sel.indexOf("data-e2e-video-id") !== -1 || sel.indexOf("data-dy-dry-hit") !== -1 ? [card] : []; };
+    doc.getElementById = function (id) { return domById[id] || null; };
+    doc.head.appendChild = function (c) { if (c && c.id) { domById[c.id] = c; c.parentNode = doc.head; } return c; };
+    doc.head.removeChild = function (c) { if (c && c.id) { delete domById[c.id]; c.parentNode = null; } return c; };
+    API.dryRunMarkCards();
+    var marked = attrs["data-dy-dry-hit"] === "rule-test-ad" && !!domById["dy-rf-dry-style"];
+    store[API.KEY.dryRun] = false;
+    API.dryRunMarkCards();
+    var cleared = !attrs["data-dy-dry-hit"] && !domById["dy-rf-dry-style"];
+    doc.querySelectorAll = origQA;
+    doc.getElementById = origGE;
+    doc.head.appendChild = origHA;
+    delete doc.head.removeChild;
+    delete domById["dy-rf-dry-style"];
+    ok("试运行角标：命中卡片打属性并注入样式，关闭时清除属性与样式", marked && cleared);
+  })();
+  ok("快照清零与放行列表清空", (function () {
+    API.clearSnapshots();
+    API.saveAllowList([]);
+    return API.getSnapshots().length === 0 && win.sessionStorage.getItem(API.KEY.snapshots) === null && API.getAllowList().length === 0;
+  })());
 
 }
