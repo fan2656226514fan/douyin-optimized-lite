@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.9.0
+// @version      2.10.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,12 +64,22 @@
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
  *
- * v2.9.0（A2 主色 + B1 章节提示框精确复刻）：
- *   - 设置面板应用 A2 配色：蓝 #165DFF 管选中 / 主按钮 / 开关 / 徽标，橙 #FF7D00 只管营销章节；
- *     浅色默认，白阶 + 1px 细线 + 字重分层，无渐变发光。
- *   - 章节提示框按 B1 精确复刻：深炭灰半透明横幅 + 左橙竖条 + 34px 实心橙圆黑字倒计时 +
- *     两行文案与贴底细进度条 +「立即跳过 / 不跳过视频 / ×」三控件，三态左边框区分，
- *     钳制在视频区域内，窗口与全屏一致。
+ * v2.10.0（设置面板完整重设计 A2 + B1）：
+ *   - 按 ui-design/preview-polished.html 落地左侧 3 项导航（播放体验/视频过滤/记录复盘）+ 底部帮助，
+ *     顶栏常驻「当前视频状态轨」（30 秒刻度、两端时间码、橙色章节段、画质/章节策略/已屏蔽/省下时长四等分）；
+ *   - 浅色默认 + 主题切换、8px 网格/字阶、减框、一行结论+展开、倒计时三态预览、chip 例外、
+ *     规则表命中徽标/搜索筛选、统计与命中复盘合并及一键停用误杀规则、差异预览分组确认；
+ *   - 保留全部 GM 键、data-act 委托与 CSP 兜底；B1 提示框与 A2 主色与 v2.9.0 一致。
+ *
+ * v2.9.0（界面定案落地 A2 + B1）：
+ *   1) 设置面板重构为「左侧导航（播放体验 / 视频过滤 / 记录复盘）+ 底部规则写法与兼容说明」，
+ *      顶栏新增常驻状态轨（同构细轨：橙色营销章节段、命中刻度、两端时间码、4 等分等宽遥测）。
+ *   2) A2 配色：浅色默认 + 顶栏浅/深切换（GM 键 dy-refactor-ui-theme）；蓝 #165DFF 管选中、
+ *      主按钮、开关、命中徽标，橙 #FF7D00 专职营销章节（状态轨段、进度条段、章节提示框）。
+ *   3) B1 章节提示框精确复刻：深炭灰半透明横幅 + 左橙竖条 + 34px 实心橙圆黑字倒计时 +
+ *      两行文案与贴底细进度条 +「立即跳过 / 不跳过视频 / ×」三控件，三态左边框区分。
+ *   4) 规则表新增命中数徽标与搜索/启用筛选；章节例外改 chip（可删）+ 输入框；
+ *      远程规则差异预览、最近命中复盘、章节跳过统计并入「记录复盘」与「视频过滤」页。
  *
  * v2.8.1（提示框紧凑化避免遮挡视频）：
  *   - 章节提示框改为两行窄版（max-width 196px、半透明深底细描边），文案压缩为「营销章节 · 3s」，
@@ -295,10 +305,26 @@
     chapterIgnoreAuthors: "dy-refactor-chapter-ignore-authors", // 章节跳过例外：作者昵称
     chapterCountdown: "dy-refactor-chapter-countdown", // 倒计时秒数 2/3/5，0=只提示不自动跳
     chapterStats: "dy-refactor-chapter-stats", // 营销章节跳过统计与最近记录
-    pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
+    pendingRules: "dy-refactor-pending-rules", // 待确认的远程规则更新（差异预览）
+    theme: "dy-refactor-ui-theme" // 设置面板配色：light（默认）/ dark
   }
 
-  var SCRIPT_VERSION = "2.9.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.10.0"; // 面板标题版本号：发版时同步更新
+
+  /** 设置面板主题：默认浅色，存 GM 键，body[data-theme] 驱动整套 CSS 变量 */
+  function uiTheme() {
+    return gv(KEY.theme, "light") === "dark" ? "dark" : "light";
+  }
+  function applyUiTheme() {
+    try {
+      var p = el("dy-rf-panel");
+      if (p) p.setAttribute("data-theme", uiTheme());
+      var btns = doc.querySelectorAll('#dy-rf-panel [data-act="theme"]');
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].className = btns[i].getAttribute("data-val") === uiTheme() ? "on" : "";
+      }
+    } catch (e) {}
+  }
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -466,46 +492,81 @@
     var st = statsEntries();
     return "已屏蔽 " + st.total + " 条（点击查看完整明细）";
   }
+  function fmtClock(ts) {
+    try { return new Date(ts || Date.now()).toLocaleTimeString("zh-CN", { hour12: false }); }
+    catch (e) { return ""; }
+  }
   function renderStatsTab() {
     var box = el("dy-rf-tab-stats");
     if (!box) return;
     var st = statsEntries();
-    var html;
-    if (!st.total) {
-      html = '<p class="hint" style="margin-left:0">暂无屏蔽记录。启用过滤器后刷几屏抖音，这里会按规则累计被移除的视频数。</p>';
-    } else {
-      var chips = [];
-      for (var j = 0; j < st.entries.length; j++) {
-        chips.push('<span style="display:inline-block;margin:3px 8px 3px 0;padding:4px 10px;background:#f7f8fa;border:1px solid #e5e6eb;border-radius:5px;font:13px sans-serif;color:#1d2129">' + esc(st.entries[j][0]) + " <b>×" + st.entries[j][1] + "</b></span>");
-      }
-      html = '<div style="font:14px sans-serif;margin:4px 0 10px">累计已屏蔽 <b style="font-size:24px;color:#f53f3f">' + st.total + "</b> 条视频</div>" +
-        '<div style="line-height:2">' + chips.join("") + "</div>" +
-        '<p class="hint">统计按规则 uuid 累计（存于本标签页 sessionStorage：刷新保留，关闭标签页/浏览器自动清零）。新增或改名规则会自动反映；删除规则后其历史计数仅显示 uuid。</p>' +
-        '<div style="margin-top:10px"><button class="btn sm danger" data-act="stats-reset">统计清零</button></div>';
-    }
-    // 营销章节跳过统计与最近明细
-    try {
-      var cs = gv(KEY.chapterStats, { total: 0, savedMs: 0, recent: [] });
-      var cTotal = Number(cs && cs.total) || 0;
-      var cSaved = Number(cs && cs.savedMs) || 0;
-      var cRecent = cs && Array.isArray(cs.recent) ? cs.recent : [];
-      html += '<div style="margin-top:16px;border-top:1px solid #e5e6eb;padding-top:12px">' +
-        '<b>营销章节跳过</b>：累计 <b style="color:#ff7d00">' + cTotal + "</b> 段，省下约 <b>" + (cSaved >= 60000 ? (cSaved / 60000).toFixed(1) + " 分钟" : Math.round(cSaved / 1000) + " 秒") + "</b>" +
-        (cRecent.length ? '<div style="margin-top:8px;font-size:12px;line-height:1.8">' + cRecent.slice(0, 10).map(function (r) {
-          return esc(chapterFmtSec(r.start) + "–" + chapterFmtSec(r.end)) + " " + esc(r.label || r.id || "") +
-            " <span style='color:#86909c'>(" + esc(r.mode || "") + " · " + esc(new Date(r.ts || Date.now()).toLocaleTimeString()) + ")</span>";
-        }).join("<br>") + "</div>" : '<p class="hint" style="margin-left:0">还没有跳过记录。</p>') +
-        "</div>";
-    } catch (e) {}
-    // 最近过滤命中规则复盘
-    try {
-      html += '<div style="margin-top:16px;border-top:1px solid #e5e6eb;padding-top:12px"><b>最近命中规则（复盘误过滤）</b>' +
-        (recentRuleHits.length ? '<div style="margin-top:8px;font-size:12px;line-height:1.8">' + recentRuleHits.slice(0, 12).map(function (h) {
-          return esc(h.rule) + " <span style='color:#86909c'>(" + esc(h.scope) + " · " + esc(new Date(h.ts).toLocaleTimeString()) + ")</span>";
-        }).join("<br>") + "</div>" : '<p class="hint" style="margin-left:0">暂无命中记录。</p>') +
-        "</div>";
-    } catch (e) {}
-    box.innerHTML = html;
+    var cs = gv(KEY.chapterStats, { total: 0, savedMs: 0, recent: [] });
+    var cTotal = Number(cs && cs.total) || 0;
+    var cSaved = Number(cs && cs.savedMs) || 0;
+    var cRecent = cs && Array.isArray(cs.recent) ? cs.recent : [];
+    var maxHit = 1;
+    for (var i = 0; i < st.entries.length; i++) if (st.entries[i][1] > maxHit) maxHit = st.entries[i][1];
+    var bars = st.entries.length ? st.entries.slice(0, 10).map(function (e) {
+      var pct = Math.max(2, Math.round(e[1] / maxHit * 100));
+      return '<div class="bar-row" data-act="bar-to-rule" data-val="' + esc(e[0]) + '" title="点击跳转到对应规则">' +
+        '<span class="bar-name">' + esc(e[0]) + '</span><span class="bar-track"><i style="width:' + pct + '%"></i></span>' +
+        '<span class="bar-val num">' + e[1] + '</span></div>';
+    }).join("") : '<p class="hint">暂无屏蔽记录。启用过滤器后刷几屏抖音，这里会按规则累计被移除的视频数。</p>';
+    var recentHtml = recentRuleHits.length ? recentRuleHits.slice(0, 8).map(function (h) {
+      return '<div class="log-row"><span class="log-time">' + esc(fmtClock(h.ts)) + '</span>' +
+        '<span class="log-main"><b>' + esc(h.rule || "") + '</b></span>' +
+        '<span class="log-tag">' + esc(h.scope || "") + '</span></div>';
+    }).join("") : '<p class="hint">暂无命中记录。</p>';
+    var chapterHtml = cRecent.length ? cRecent.slice(0, 6).map(function (r) {
+      return '<div class="log-row"><span class="log-time">' + esc(fmtClock(r.ts)) + '</span>' +
+        '<span class="log-main"><b>' + esc(r.label || r.id || "营销章节") + '</b> · ' + esc(r.mode || "") + '</span>' +
+        '<span class="log-tc">' + esc(chapterFmtSec(r.start) + "-" + chapterFmtSec(r.end)) + '</span></div>';
+    }).join("") : '<p class="hint">还没有跳过记录。</p>';
+    box.innerHTML =
+      '<div class="page-head"><h1>记录与复盘</h1><p>看清挡掉了什么，误杀时直接停用规则</p></div>' +
+      renderPendingHtml() +
+      '<div class="stat-strip">' +
+        '<div><div class="stat-k">累计屏蔽视频</div><div class="stat-v">' + st.total + '<small>条</small></div></div>' +
+        '<div><div class="stat-k">跳过营销章节</div><div class="stat-v accent">' + cTotal + '<small>段</small></div></div>' +
+        '<div><div class="stat-k">章节省下</div><div class="stat-v">' + esc(chapterSavedText(cSaved)) + '</div></div>' +
+        '<button type="button" class="btn sm danger" data-act="stats-reset">统计清零</button>' +
+      '</div>' +
+      '<section class="block"><div class="block-head"><h2>按规则分布</h2><span class="sp"></span><span class="hint" style="margin:0">点击跳转到对应规则</span></div>' +
+        '<div class="bars">' + bars + '</div></section>' +
+      '<section class="block"><div class="block-head"><h2>最近命中规则</h2><span class="sp"></span><span class="chip-count">近 8 条</span></div>' +
+        '<div class="log-list">' + recentHtml + '</div></section>' +
+      '<section class="block"><div class="block-head"><h2>章节跳过明细</h2><span class="sp"></span><span class="chip-count">近 6 条</span></div>' +
+        '<div class="log-list">' + chapterHtml + '</div>' +
+        '<div class="block-note">视频屏蔽统计存于本标签页 sessionStorage（刷新保留、关闭标签页清零）；章节跳过统计持久保存，最多 30 条。</div></section>';
+  }
+
+  function renderHelpTab() {
+    var box = el("dy-rf-tab-help");
+    if (!box) return;
+    box.innerHTML =
+      '<div class="page-head"><h1>规则写法与兼容说明</h1><p>与原版规则格式完全一致</p></div>' +
+      '<div class="help-grid">' +
+        '<div class="help-card"><h3>匹配写法</h3>' +
+          '<p><b>字符串属性</b>（desc / nickname / textExtra 等）按正则匹配，如 <code>电影|解说</code>；<code>_</code>、<code>+</code> 需转义。</p>' +
+          '<p><b>数值属性</b>：<code>&lt;180000</code>、<code>=0</code>、<code>&gt;=10000</code>。</p>' +
+          '<p><b>布尔属性</b>：填 <code>true</code> / <code>false</code>。</p>' +
+          '<p><b>自定义函数</b>：写函数体，通过 <code>data.transformAwemeInfo</code> 取字段，<code>return true</code> 表示过滤。</p>' +
+        '</div>' +
+        '<div class="help-card"><h3>作用域与附加条件</h3>' +
+          '<p>规则只在勾选的接口生效，<code>all</code> 表示全部；<b>附加条件</b>为 JSON 数组，多组条件之间为 AND。</p>' +
+          '<h3 style="margin-top:14px">整页全命中网格页策略</h3>' +
+          '<p>用户主页 / 合集 / 搜索等网格页若整页全部命中，会<strong>整页保留不过滤</strong>，避免空列表触发无限逐页加载；竖向推荐 feed 仍走自动补页。</p>' +
+        '</div>' +
+        '<div class="help-card"><h3>脚本猫 / 油猴兼容</h3>' +
+          '<ul><li>同一份 <code>.user.js</code>，存储键与旧版一致</li><li>远程同步优先 <code>GM_xmlhttpRequest</code>，失败回退页面 fetch</li>' +
+          '<li>关键日志同步写入脚本猫「日志」页</li><li>开关等待 <code>GM.setValue</code> 落盘后再刷新</li></ul>' +
+        '</div>' +
+        '<div class="help-card"><h3>统计口径</h3>' +
+          '<p>视频屏蔽统计存于本标签页 <code>sessionStorage</code>：刷新保留，关闭标签页或浏览器后清零。</p>' +
+          '<p>章节跳过统计与最近明细持久化保存，最多保留 30 条；统计清零会一并清空。</p>' +
+          '<p>可用属性名：<code>' + ATTRIBUTE_KEYS.join("</code> <code>") + '</code></p>' +
+        '</div>' +
+      '</div>';
   }
   function buildStatsHtml() {
     var st = statsEntries();
@@ -2654,6 +2715,7 @@
       if (!t || t.className.indexOf("show") === -1) return;
       var r = chapterToastAnchorRect(chapterToastVideo || activeVideoEl());
       if (!r) return;
+      var t = el("dy-rf-chapter-toast");
       if (t) t.style.maxWidth = Math.min(430, Math.max(140, r.width - 24)) + "px";
       var tr = t.getBoundingClientRect();
       var tw = tr.width || t.offsetWidth || 296;
@@ -3324,39 +3386,273 @@
     (doc.head || doc.documentElement).appendChild(s);
   }
   var CSS = [
-    "#dy-rf-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2147483647;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;pointer-events:auto}",
-    "#dy-rf-panel{--fn:#165DFF;--mk:#FF7D00;width:min(860px,94vw);max-height:88vh;background:#fff;color:#222;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden;font-size:13px}",
+    "#dy-rf-mask{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(8,10,14,.56);backdrop-filter:blur(4px);font-family:'PingFang SC','Microsoft YaHei',system-ui,-apple-system,sans-serif;font-size:12px;line-height:1.6;-webkit-font-smoothing:antialiased}",
+    "#dy-rf-panel,#dy-rf-panel *{box-sizing:border-box}",
+    "#dy-rf-panel button,#dy-rf-panel input,#dy-rf-panel select,#dy-rf-panel textarea{font-family:inherit;font-size:inherit;color:inherit}",
+    "#dy-rf-panel button{cursor:pointer}",
+    "#dy-rf-panel[data-theme=light]{--bg:#FFFFFF;--bg-nav:#F7F8FA;--bg-sub:#F7F8FA;--bg-input:#FFFFFF;--bg-hover:#F5F6F8;--line:#E5E6EB;--line-strong:#D5D9E0;--text:#1D2129;--text-2:#4E5969;--text-3:#86909C;--fn:#165DFF;--fn-hover:#0E4FD6;--fn-soft:#E8F3FF;--fn-text:#FFFFFF;--accent:#FF7D00;--accent-text:#C96500;--accent-soft:#FFF4E8;--accent-line:#FFD6A7;--green:#00B42A;--green-soft:#E8FFEA;--red:#F53F3F;--red-soft:#FFECE8;--rail:#1F2329;--rail-text:#F2F3F5;--rail-sub:#A3AAB8;--rail-line:rgba(255,255,255,.14);--panel-border:#E5E6EB;--shadow:0 22px 64px rgba(0,0,0,.34),0 2px 8px rgba(0,0,0,.10)}",
+    "#dy-rf-panel[data-theme=dark]{--bg:#191B21;--bg-nav:#15171D;--bg-sub:#22252E;--bg-input:#14161C;--bg-hover:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--line-strong:rgba(255,255,255,.16);--text:#F2F3F5;--text-2:#C4C9D4;--text-3:#86909C;--fn:#4DA3FF;--fn-hover:#6AB6FF;--fn-soft:rgba(77,163,255,.14);--fn-text:#0F1720;--accent:#FF7D00;--accent-text:#FFA23A;--accent-soft:rgba(255,125,0,.13);--accent-line:rgba(255,125,0,.34);--green:#38C793;--green-soft:rgba(56,199,147,.13);--red:#F26565;--red-soft:rgba(242,101,101,.13);--rail:#23262E;--rail-text:#F2F3F5;--rail-sub:#A3AAB8;--rail-line:rgba(255,255,255,.12);--panel-border:rgba(255,255,255,.14);--shadow:0 24px 72px rgba(0,0,0,.62)}",
+    "#dy-rf-panel{width:min(980px,94vw);height:min(756px,90vh);max-height:90vh;background:var(--bg);color:var(--text);border:1px solid var(--panel-border);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;position:relative}",
+    "#dy-rf-panel .num{font-family:'DIN Alternate','Bahnschrift','SF Mono',Consolas,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.01em}",
     "#dy-rf-panel :focus-visible{outline:2px solid var(--fn);outline-offset:2px}",
-    "#dy-rf-panel header{padding:14px 18px;background:#1f2329;color:#fff;display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:600}",
-    "#dy-rf-panel header button{background:transparent;border:0;color:#fff;font-size:20px;cursor:pointer;line-height:1}",
-    "#dy-rf-tabs{display:flex;border-bottom:1px solid #e5e6eb;background:#f7f8fa}",
-    "#dy-rf-tabs button{flex:1;padding:11px;background:transparent;border:0;cursor:pointer;font-size:13px;color:#4e5969;border-bottom:2px solid transparent}",
-    "#dy-rf-tabs button.on{color:var(--fn);border-bottom-color:var(--fn);background:#fff;font-weight:600}",
-    "#dy-rf-body{padding:16px 18px;overflow:auto;flex:1}",
-    "#dy-rf-panel footer{padding:12px 18px;border-top:1px solid #e5e6eb;display:flex;justify-content:flex-end;gap:8px;background:#fafbfc}",
-    "#dy-rf-panel .row{margin-bottom:12px;display:flex;align-items:flex-start;gap:10px}",
-    "#dy-rf-panel label.lb{width:110px;flex:none;padding-top:6px;color:#4e5969}",
-    "#dy-rf-panel input[type=text],#dy-rf-panel textarea,#dy-rf-panel select{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #c9cdd4;border-radius:5px;font-size:13px;font-family:inherit}",
+    /* 顶栏 56px */
+    "#dy-rf-panel .p-head{height:56px;flex:none;display:flex;align-items:center;padding:0 24px;border-bottom:1px solid var(--line);gap:10px}",
+    "#dy-rf-panel .brand{display:flex;align-items:center;gap:9px}",
+    "#dy-rf-panel .brand-mark{width:22px;height:16px;position:relative}",
+    "#dy-rf-panel .brand-mark::before{content:'';position:absolute;left:0;right:0;top:6px;height:4px;border-radius:2px;background:var(--line-strong)}",
+    "#dy-rf-panel .brand-mark::after{content:'';position:absolute;left:38%;width:30%;top:6px;height:4px;border-radius:2px;background:var(--accent)}",
+    "#dy-rf-panel .brand-title{font-size:15px;font-weight:600;line-height:24px}",
+    "#dy-rf-panel .ver{font:10.5px 'DIN Alternate',Consolas,monospace;color:var(--fn);background:var(--fn-soft);border-radius:3px;padding:0 6px;line-height:18px}",
+    "#dy-rf-panel .head-sp{flex:1}",
+    "#dy-rf-panel .live{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2)}",
+    "#dy-rf-panel .live i{width:6px;height:6px;border-radius:50%;background:var(--green)}",
+    "#dy-rf-panel .theme-switch{display:inline-flex;background:var(--bg-sub);border:1px solid var(--line);border-radius:5px;padding:2px;gap:2px;margin-left:8px}",
+    "#dy-rf-panel .theme-switch button{border:0;background:transparent;color:var(--text-3);border-radius:3px;padding:3px 9px;font-size:11px;line-height:16px}",
+    "#dy-rf-panel .theme-switch button.on{background:var(--bg);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}",
+    "#dy-rf-panel .icon-btn{width:28px;height:28px;border:0;border-radius:5px;background:transparent;color:var(--text-3);display:flex;align-items:center;justify-content:center;margin-left:6px;font-size:18px;line-height:1}",
+    "#dy-rf-panel .icon-btn:hover{background:var(--bg-hover);color:var(--text)}",
+    /* 常驻当前视频状态轨 */
+    "#dy-rf-panel .rail{flex:none;background:var(--rail);color:var(--rail-text);padding:12px 24px;border-bottom:1px solid var(--rail-line)}",
+    "#dy-rf-panel .rail-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}",
+    "#dy-rf-panel .rail-eyebrow{font-size:10.5px;font-weight:500;color:#FFA23A;background:rgba(255,125,0,.14);padding:1px 6px;border-radius:3px;line-height:17px;white-space:nowrap}",
+    "#dy-rf-panel .rail-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:460px}",
+    "#dy-rf-panel .rail-author{font-size:11px;color:var(--rail-sub);white-space:nowrap}",
+    "#dy-rf-panel .ruler{position:relative}",
+    "#dy-rf-panel .ruler-track{position:relative;height:5px;border-radius:3px;background:rgba(255,255,255,.16)}",
+    "#dy-rf-panel .ruler-track .played{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.45);border-radius:3px}",
+    "#dy-rf-panel .ruler-track .ad{position:absolute;top:-1px;bottom:-1px;background:#FF7D00;border-radius:2px;cursor:pointer}",
+    "#dy-rf-panel .ruler-track .ad:hover{filter:brightness(1.12)}",
+    "#dy-rf-panel .ruler-track .hit{position:absolute;top:0;bottom:0;width:2px;background:rgba(77,163,255,.9);border-radius:1px}",
+    "#dy-rf-panel .ruler-ticks{position:relative;height:8px;margin-top:3px}",
+    "#dy-rf-panel .ruler-ticks i{position:absolute;top:0;width:1px;height:4px;background:rgba(255,255,255,.2)}",
+    "#dy-rf-panel .ruler-ticks i.major{height:6px;background:rgba(255,255,255,.32)}",
+    "#dy-rf-panel .ruler-labels{position:relative;height:14px;color:var(--rail-sub);font:10px 'DIN Alternate',Consolas,monospace;font-variant-numeric:tabular-nums}",
+    "#dy-rf-panel .ruler-labels .s0{position:absolute;left:0}",
+    "#dy-rf-panel .ruler-labels .sE{position:absolute;right:0}",
+    "#dy-rf-panel .ruler-labels .ad-l{position:absolute;color:#FFA23A;font-family:inherit;white-space:nowrap;transform:translateX(-4px)}",
+    "#dy-rf-panel .rail-tip{position:absolute;bottom:20px;z-index:5;display:none;background:#2F333C;border:1px solid rgba(255,125,0,.45);border-radius:5px;padding:6px 9px;font-size:11px;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,.4)}",
+    "#dy-rf-panel .rail-tip.show{display:block}",
+    "#dy-rf-panel .rail-tip b{color:#FFA23A}",
+    "#dy-rf-panel .telemetry{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:8px;padding-top:10px;border-top:1px solid var(--rail-line)}",
+    "#dy-rf-panel .tel{min-width:0}",
+    "#dy-rf-panel .tel-k{display:block;font-size:10.5px;color:var(--rail-sub);line-height:15px}",
+    "#dy-rf-panel .tel-v{display:block;font:600 12.5px 'DIN Alternate','Bahnschrift',Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--rail-text);line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}",
+    "#dy-rf-panel .tel-v.accent{color:#FFA23A}",
+    /* 主体：左导航 + 内容 */
+    "#dy-rf-panel .p-main{flex:1;display:flex;min-height:0}",
+    "#dy-rf-panel .p-nav{width:168px;flex:none;background:var(--bg-nav);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column}",
+    "#dy-rf-panel .nav-item{display:flex;align-items:center;gap:10px;width:100%;border:1px solid transparent;background:transparent;border-radius:5px;padding:9px 10px;color:var(--text-2);text-align:left;position:relative;font-size:12.5px;line-height:18px}",
+    "#dy-rf-panel .nav-item:hover{background:var(--bg-hover);color:var(--text)}",
+    "#dy-rf-panel .nav-item.on{background:var(--bg);border-color:var(--line);color:var(--text);font-weight:600}",
+    "#dy-rf-panel .nav-item.on::before{content:'';position:absolute;left:-1px;top:8px;bottom:8px;width:3px;border-radius:0 2px 2px 0;background:var(--fn)}",
+    "#dy-rf-panel .nav-item svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;flex:none}",
+    "#dy-rf-panel .nav-item.on svg{color:var(--fn)}",
+    "#dy-rf-panel .nav-badge{margin-left:auto;font:10.5px 'DIN Alternate',Consolas,monospace;color:var(--text-3);background:var(--bg-sub);border:1px solid var(--line);border-radius:3px;padding:0 5px;line-height:17px}",
+    "#dy-rf-panel .nav-item.on .nav-badge{color:var(--fn);background:var(--fn-soft);border-color:transparent}",
+    "#dy-rf-panel .nav-sp{flex:1}",
+    "#dy-rf-panel .nav-legend{margin:8px 6px 2px;font-size:10.5px;color:var(--text-3);display:flex;align-items:center;gap:6px}",
+    "#dy-rf-panel .nav-legend i{width:12px;height:4px;border-radius:2px;background:var(--accent)}",
+    "#dy-rf-panel .nav-foot{border-top:1px solid var(--line);padding-top:10px;margin:0 4px}",
+    "#dy-rf-panel .nav-foot button{width:100%;border:0;background:transparent;color:var(--text-3);font-size:11.5px;text-align:left;padding:6px 6px;border-radius:4px}",
+    "#dy-rf-panel .nav-foot button:hover,.nav-foot button.on{color:var(--text);background:var(--bg-hover)}",
+    "#dy-rf-panel .p-body{flex:1;min-width:0;overflow:auto;background:var(--bg);padding:20px 24px 28px}",
+    "#dy-rf-panel .p-body::-webkit-scrollbar{width:7px}",
+    "#dy-rf-panel .p-body::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:4px}",
+    "#dy-rf-panel .tab-page{display:none}",
+    "#dy-rf-panel .tab-page.on{display:block}",
+    "#dy-rf-panel .page-head{display:flex;align-items:baseline;gap:10px;margin-bottom:24px}",
+    "#dy-rf-panel .page-head h1{margin:0;font-size:19px;font-weight:600;line-height:28px;letter-spacing:-.2px}",
+    "#dy-rf-panel .page-head p{margin:0;font-size:11.5px;color:var(--text-3)}",
+    "#dy-rf-panel .block{margin-bottom:24px}",
+    "#dy-rf-panel .block:last-child{margin-bottom:0}",
+    "#dy-rf-panel .block-head{display:flex;align-items:center;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:2px}",
+    "#dy-rf-panel .block-head h2{margin:0;font-size:14px;font-weight:600;line-height:20px}",
+    "#dy-rf-panel .block-head .sp{flex:1}",
+    "#dy-rf-panel .block-note{margin-top:10px;font-size:11.5px;color:var(--text-3);line-height:1.7}",
+    /* 语义徽标 */
+    "#dy-rf-panel .chip-state{font-size:10.5px;line-height:18px;padding:0 7px;border-radius:3px;border:1px solid var(--line);color:var(--text-2);background:var(--bg-sub);white-space:nowrap}",
+    "#dy-rf-panel .chip-state.accent{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-line)}",
+    "#dy-rf-panel .chip-state.blue{color:var(--fn);background:var(--fn-soft);border-color:transparent}",
+    "#dy-rf-panel .chip-state.green{color:var(--green);background:var(--green-soft);border-color:transparent}",
+    "#dy-rf-panel .chip-count{font:10.5px 'DIN Alternate',Consolas,monospace;color:var(--text-3);background:var(--bg-sub);border-radius:3px;padding:0 6px;line-height:18px}",
+    /* 设置行：白阶 + 细线，无卡片 */
+    "#dy-rf-panel .setting{display:grid;grid-template-columns:36px 1fr auto;gap:12px;align-items:start;padding:14px 0;border-bottom:1px solid var(--line)}",
+    "#dy-rf-panel .setting:last-child{border-bottom:0}",
+    "#dy-rf-panel .setting.stack{grid-template-columns:1fr auto;align-items:center}",
+    "#dy-rf-panel .setting-ctl{padding-top:2px}",
+    "#dy-rf-panel .setting-title{font-size:13px;font-weight:600;line-height:20px}",
+    "#dy-rf-panel .setting-line{margin-top:3px;font-size:11.5px;color:var(--text-3);line-height:18px}",
+    "#dy-rf-panel .setting-detail{margin-top:8px;padding:9px 11px;background:var(--bg-sub);border-left:2px solid var(--line-strong);border-radius:0 4px 4px 0;font-size:11.5px;color:var(--text-2);line-height:1.75}",
+    "#dy-rf-panel .detail-toggle{margin-top:5px;border:0;background:transparent;color:var(--fn);font-size:11px;padding:0;cursor:pointer}",
+    "#dy-rf-panel .detail-toggle:hover{text-decoration:underline}",
+    "#dy-rf-panel .setting-status{font-size:11px;color:var(--text-3);white-space:nowrap;padding-top:3px;display:flex;align-items:center;gap:6px}",
+    "#dy-rf-panel .pulse{display:inline-flex;gap:3px}",
+    "#dy-rf-panel .pulse i{width:4px;height:4px;border-radius:50%;background:var(--text-3);animation:dyrfp 1.2s infinite}",
+    "#dy-rf-panel .pulse i:nth-child(2){animation-delay:.2s}",
+    "#dy-rf-panel .pulse i:nth-child(3){animation-delay:.4s}",
+    "@keyframes dyrfp{0%,60%,100%{opacity:.28}30%{opacity:1}}",
+    "@media (prefers-reduced-motion:reduce){#dy-rf-panel .pulse i{animation:none;opacity:.7}#dy-rf-panel *{transition:none !important}}",
+    /* A2 拨动开关与分段控件：蓝色为功能主色，橙只给营销章节倒计时 */
+    "#dy-rf-panel .sw{width:34px;height:19px;flex:none;border-radius:19px;border:1px solid var(--line-strong);background:var(--line-strong);position:relative;padding:0;transition:background .16s,border-color .16s}",
+    "#dy-rf-panel .sw::after{content:'';position:absolute;left:2px;top:2px;width:13px;height:13px;border-radius:50%;background:#FFFFFF;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .16s}",
+    "#dy-rf-panel .sw.on{background:var(--fn);border-color:var(--fn)}",
+    "#dy-rf-panel .sw.on::after{transform:translateX(15px)}",
+    "#dy-rf-panel .seg{display:inline-flex;background:var(--bg-sub);border:1px solid var(--line);border-radius:5px;padding:2px;gap:2px}",
+    "#dy-rf-panel .seg button{border:0;background:transparent;color:var(--text-2);border-radius:3px;padding:5px 12px;font-size:11.5px;line-height:17px;white-space:nowrap}",
+    "#dy-rf-panel .seg button:hover{color:var(--text)}",
+    "#dy-rf-panel .seg button.on{background:var(--fn);color:var(--fn-text);font-weight:600}",
+    "#dy-rf-panel .seg.accent button.on{background:var(--accent);color:#1D2129}",
+    /* 按钮与输入 */
+    "#dy-rf-panel .btn{border:1px solid var(--line-strong);background:var(--bg);color:var(--text-2);border-radius:5px;padding:7px 12px;font-size:11.5px;line-height:18px;white-space:nowrap}",
+    "#dy-rf-panel .btn:hover{background:var(--bg-hover);color:var(--text)}",
+    "#dy-rf-panel .btn.primary{background:var(--fn);border-color:var(--fn);color:var(--fn-text);font-weight:600}",
+    "#dy-rf-panel .btn.primary:hover{background:var(--fn-hover);border-color:var(--fn-hover)}",
+    "#dy-rf-panel .btn.danger{color:var(--red);border-color:transparent;background:transparent}",
+    "#dy-rf-panel .btn.danger:hover{background:var(--red-soft)}",
+    "#dy-rf-panel .btn.sm{padding:4px 9px;font-size:11px;line-height:17px}",
+    "#dy-rf-panel .btn.on{background:var(--fn);border-color:var(--fn);color:var(--fn-text)}",
+    "#dy-rf-panel .btn.off{background:var(--bg-sub);color:var(--text-3)}",
+    "#dy-rf-panel .inp,#dy-rf-panel input[type=text],#dy-rf-panel textarea,#dy-rf-panel select{background:var(--bg-input);border:1px solid var(--line-strong);border-radius:5px;padding:7px 10px;font-size:12px;line-height:18px;outline:none;min-width:0}",
+    "#dy-rf-panel input[type=text],#dy-rf-panel textarea,#dy-rf-panel select{width:100%;box-sizing:border-box}",
+    "#dy-rf-panel .inp::placeholder{color:var(--text-3)}",
+    "#dy-rf-panel .inp:focus,#dy-rf-panel input[type=text]:focus,#dy-rf-panel textarea:focus,#dy-rf-panel select:focus{border-color:var(--fn)}",
     "#dy-rf-panel textarea{min-height:78px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px}",
-    "#dy-rf-panel .btn{padding:7px 14px;border:1px solid #c9cdd4;background:#fff;border-radius:5px;cursor:pointer;font-size:13px}",
-    "#dy-rf-panel .btn.primary{background:var(--fn);border-color:var(--fn);color:#fff;font-weight:600}",
-    "#dy-rf-panel .btn.danger{color:#f53f3f;border-color:#f5b7b7}",
-    "#dy-rf-panel .btn.sm{padding:4px 9px;font-size:12px}",
-    "#dy-rf-panel .btn.on{background:var(--fn);border-color:var(--fn);color:#fff}",
-    "#dy-rf-panel .btn.off{background:#f2f3f5;color:#4e5969}",
-    "#dy-rf-panel .hit-badge{display:inline-block;min-width:30px;text-align:center;font:600 11px 'DIN Alternate',Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--fn);background:#E8F3FF;border-radius:3px;padding:0 5px;line-height:19px}",
-    "#dy-rf-panel .hint{color:#86909c;font-size:12px;line-height:1.6;margin:4px 0 0 120px}",
-    "#dy-rf-panel table{width:100%;border-collapse:collapse;font-size:12px}",
-    "#dy-rf-panel th,#dy-rf-panel td{border-bottom:1px solid #e5e6eb;padding:7px 6px;text-align:left;vertical-align:middle;word-break:break-all}",
-    "#dy-rf-panel th{background:#f7f8fa;color:#4e5969;font-weight:600}",
+    "#dy-rf-panel code{font:11px 'DIN Alternate',ui-monospace,Consolas,monospace;background:var(--bg-sub);border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--text-2)}",
+    "#dy-rf-panel .link{border:0;background:transparent;color:var(--fn);font-size:11px;padding:0;cursor:pointer}",
+    "#dy-rf-panel .link:hover{text-decoration:underline}",
+    "#dy-rf-panel .hint{color:var(--text-3);font-size:11.5px;line-height:1.7;margin:4px 0 0}",
+    "#dy-rf-panel details{margin-top:14px;color:var(--text-2);font-size:12px;line-height:1.7}",
+    /* B1 提示框三态预览槽 */
+    "#dy-rf-panel .preview-box{margin-top:14px;border:1px solid var(--line);border-radius:6px;background:var(--bg-sub);padding:10px 12px}",
+    "#dy-rf-panel .preview-head{display:flex;align-items:center;gap:10px;margin-bottom:10px;font-size:11px;color:var(--text-3)}",
+    "#dy-rf-panel .preview-tabs{display:inline-flex;gap:2px;margin-left:auto}",
+    "#dy-rf-panel .preview-tabs button{border:0;background:transparent;color:var(--text-3);font-size:11px;padding:2px 7px;border-radius:3px}",
+    "#dy-rf-panel .preview-tabs button.on{background:var(--bg);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}",
+    "#dy-rf-panel .mini-toast{display:flex;align-items:center;gap:9px;background:rgba(28,30,37,.92);border:1px solid rgba(255,255,255,.12);border-left:3px solid #FF7D00;border-radius:6px;padding:7px 9px 7px 11px;color:#F2F3F5;min-height:52px;flex-wrap:wrap}",
+    "#dy-rf-panel .mini-toast.manual{border-left-color:#165DFF}",
+    "#dy-rf-panel .mini-toast.skipped{border-left-color:#38C793}",
+    "#dy-rf-panel .mini-count{width:34px;height:34px;flex:none;border-radius:50%;border:1.5px solid #FF7D00;background:#FF7D00;color:#1D2129;display:flex;align-items:center;justify-content:center;font:600 12px 'DIN Alternate',Consolas,monospace;font-variant-numeric:tabular-nums}",
+    "#dy-rf-panel .mini-body{flex:1;min-width:132px}",
+    "#dy-rf-panel .mini-title{font-size:12px;font-weight:600;line-height:17px}",
+    "#dy-rf-panel .mini-sub{font-size:10.5px;color:#A3AAB8;line-height:16px;margin-top:1px;font-variant-numeric:tabular-nums}",
+    "#dy-rf-panel .mini-bar{margin-top:5px;height:2px;background:rgba(255,255,255,.14);border-radius:1px;overflow:hidden}",
+    "#dy-rf-panel .mini-bar i{display:block;height:100%;background:#FF7D00;transition:width .35s linear}",
+    "#dy-rf-panel .mini-acts{display:flex;gap:4px;flex:none}",
+    "#dy-rf-panel .mini-btn{border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#F2F3F5;border-radius:4px;padding:5px 8px;font-size:10.5px;white-space:nowrap;cursor:pointer}",
+    "#dy-rf-panel .mini-btn.primary{background:#FF7D00;border-color:#FF7D00;color:#1D2129;font-weight:600}",
+    "#dy-rf-panel .mini-btn.ghost{font-size:14px;line-height:1;padding:4px 7px}",
+    "#dy-rf-panel .preview-foot{margin-top:8px;display:flex;justify-content:flex-end}",
+    /* 章节例外 chip */
+    "#dy-rf-panel .chip-input{display:flex;gap:8px}",
+    "#dy-rf-panel .chip-input .inp{flex:1}",
+    "#dy-rf-panel .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}",
+    "#dy-rf-panel .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--bg-sub);border-radius:4px;padding:3px 5px 3px 8px;font-size:11px;line-height:18px}",
+    "#dy-rf-panel .chip .ckind{font-size:10px;color:var(--text-3)}",
+    "#dy-rf-panel .chip.id .ckind{color:var(--accent-text)}",
+    "#dy-rf-panel .chip.author .ckind{color:var(--fn)}",
+    "#dy-rf-panel .chip button{border:0;background:transparent;color:var(--text-3);font-size:14px;line-height:1;padding:0 2px;border-radius:3px;cursor:pointer}",
+    "#dy-rf-panel .chip button:hover{color:var(--red);background:var(--red-soft)}",
+    /* 差异预览（A2：蓝色为应用主色，橙色留给营销章节） */
+    "#dy-rf-panel .diff{border:1px solid var(--fn-line,var(--fn-soft));background:var(--fn-soft);border-radius:6px;padding:12px 14px;margin-bottom:16px}",
+    "#dy-rf-panel .diff-top{display:flex;align-items:center;gap:10px}",
+    "#dy-rf-panel .diff-top b{font-size:13px;font-weight:600;color:var(--fn)}",
+    "#dy-rf-panel .diff-meta{margin-left:auto;font-size:11px;color:var(--text-3)}",
+    "#dy-rf-panel .diff-rows{margin:10px 0 12px;border-top:1px solid var(--line)}",
+    "#dy-rf-panel .diff-row{display:flex;align-items:baseline;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:11.5px;color:var(--text-2)}",
+    "#dy-rf-panel .diff-tag{width:38px;flex:none;text-align:center;font-size:10px;font-weight:600;line-height:17px;border-radius:3px}",
+    "#dy-rf-panel .diff-tag.add{color:var(--green);background:var(--green-soft)}",
+    "#dy-rf-panel .diff-tag.mod{color:var(--fn);background:var(--bg)}",
+    "#dy-rf-panel .diff-tag.del{color:var(--red);background:var(--red-soft)}",
+    "#dy-rf-panel .diff-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}",
+    "#dy-rf-panel .diff-note{font-size:11px;color:var(--text-3);margin-left:4px}",
+    /* 过滤工具条与规则表 */
+    "#dy-rf-panel .filter-head{display:flex;align-items:center;gap:12px;margin-bottom:16px}",
+    "#dy-rf-panel .filter-head h2{margin:0;font-size:14px;font-weight:600;line-height:20px}",
+    "#dy-rf-panel .filter-head .sp{flex:1}",
+    "#dy-rf-panel .toolbar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}",
+    "#dy-rf-panel .toolbar .sp{flex:1}",
+    "#dy-rf-panel .search{position:relative;width:224px}",
+    "#dy-rf-panel .search .inp{width:100%;padding-left:28px;padding-right:26px}",
+    "#dy-rf-panel .search svg{position:absolute;left:9px;top:9px;width:13px;height:13px;stroke:var(--text-3);fill:none;stroke-width:1.8}",
+    "#dy-rf-panel .search .clear{position:absolute;right:6px;top:6px;border:0;background:transparent;color:var(--text-3);font-size:14px;line-height:16px;padding:0 3px;display:none;cursor:pointer}",
+    "#dy-rf-panel .search.has .clear{display:block}",
+    "#dy-rf-panel table,#dy-rf-panel .rule-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}",
+    "#dy-rf-panel th,#dy-rf-panel .rule-table th{text-align:left;font-size:10.5px;font-weight:500;color:var(--text-3);background:var(--bg-sub);padding:7px 8px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);white-space:nowrap}",
+    "#dy-rf-panel td,#dy-rf-panel .rule-table td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle;overflow:hidden;word-break:break-all}",
+    "#dy-rf-panel tbody tr:hover{background:var(--bg-hover)}",
+    "#dy-rf-panel tbody tr.off{opacity:.5}",
+    "#dy-rf-panel .rule-name{font-weight:600;font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    "#dy-rf-panel .rule-meta{font-size:10.5px;color:var(--text-3);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    "#dy-rf-panel .rule-code{font:11px ui-monospace,Consolas,monospace;color:var(--text-2);background:var(--bg-sub);border:1px solid var(--line);border-radius:3px;padding:1px 6px;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}",
+    "#dy-rf-panel .hit-badge{display:inline-block;min-width:30px;text-align:center;font:600 11px 'DIN Alternate',Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--fn);background:var(--fn-soft);border:1px solid transparent;border-radius:3px;padding:0 5px;line-height:19px}",
+    "#dy-rf-panel .scope-tag{font:10.5px 'DIN Alternate',Consolas,monospace;color:var(--text-3);background:var(--bg-sub);border-radius:3px;padding:1px 5px}",
+    "#dy-rf-panel .row-acts{display:flex;gap:2px;justify-content:flex-end;white-space:nowrap}",
+    "#dy-rf-panel .row-acts button{border:0;background:transparent;color:var(--fn);font-size:11px;padding:4px 5px;border-radius:3px;cursor:pointer}",
+    "#dy-rf-panel .row-acts button:hover{background:var(--fn-soft)}",
+    "#dy-rf-panel .row-acts button.del{color:var(--text-3)}",
+    "#dy-rf-panel .row-acts button.del:hover{color:var(--red);background:var(--red-soft)}",
+    "#dy-rf-panel .empty{padding:34px 16px;text-align:center;color:var(--text-3)}",
+    "#dy-rf-panel .empty svg{width:26px;height:26px;stroke:var(--text-3);fill:none;stroke-width:1.4;margin-bottom:6px}",
+    "#dy-rf-panel .empty b{display:block;font-size:12.5px;font-weight:600;color:var(--text-2);margin-bottom:4px}",
+    "#dy-rf-panel .table-foot{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11px;color:var(--text-3)}",
+    /* 规则编辑抽屉（沿用 showForm / saveForm 的既有字段 id） */
+    "#dy-rf-form{display:none;position:absolute;right:0;top:0;bottom:0;width:368px;max-width:92%;z-index:9;background:var(--bg);border-left:1px solid var(--line);box-shadow:-12px 0 36px rgba(0,0,0,.16);padding:16px;overflow:auto}",
+    "#dy-rf-panel .drawer-head{display:flex;align-items:center;padding:0 0 12px;border-bottom:1px solid var(--line);margin-bottom:16px}",
+    "#dy-rf-panel .drawer-head b{font-size:14px;font-weight:600}",
+    "#dy-rf-panel .drawer-head .sp{flex:1}",
+    "#dy-rf-panel .field{margin-bottom:14px}",
+    "#dy-rf-panel .field label{display:block;font-size:11.5px;color:var(--text-2);margin-bottom:6px}",
+    "#dy-rf-panel .field input,#dy-rf-panel .field select,#dy-rf-panel .field textarea{width:100%;box-sizing:border-box}",
+    "#dy-rf-panel .field-row{display:flex;gap:8px}",
+    "#dy-rf-panel .field-row .field{flex:1}",
+    "#dy-rf-panel .scope-grid{display:flex;flex-wrap:wrap;gap:5px}",
+    "#dy-rf-panel .scope-grid button{border:1px solid var(--line);background:var(--bg-sub);border-radius:4px;padding:3px 7px;font:10.5px 'DIN Alternate',Consolas,monospace;color:var(--text-2);cursor:pointer}",
+    "#dy-rf-panel .scope-grid button.on{border-color:var(--fn);background:var(--fn-soft);color:var(--fn);font-weight:600}",
+    "#dy-rf-panel .drawer-foot{display:flex;gap:8px;justify-content:flex-end;padding-top:12px;border-top:1px solid var(--line)}",
+    /* 兼容旧表单类 */
+    "#dy-rf-panel .row{margin-bottom:12px;display:flex;align-items:flex-start;gap:10px}",
+    "#dy-rf-panel label.lb{width:110px;flex:none;padding-top:6px;color:var(--text-2)}",
     "#dy-rf-panel .scopes{display:flex;flex-wrap:wrap;gap:6px}",
-    "#dy-rf-panel .scopes button{border:1px solid #c9cdd4;background:#f7f8fa;color:#4e5969;padding:3px 9px;border-radius:4px;cursor:pointer;font-size:12px;font-family:inherit}",
-    "#dy-rf-panel .scopes button.on{background:var(--fn);border-color:var(--fn);color:#fff}",
-    "#dy-rf-panel .tgl{border:1px solid #c9cdd4;background:#f7f8fa;color:#4e5969;padding:4px 12px;border-radius:4px;cursor:pointer;font-size:12px;font-family:inherit}",
-    "#dy-rf-panel .tgl.on{background:var(--fn);border-color:var(--fn);color:#fff}",
-    "#dy-rf-panel details{margin-top:14px;color:#4e5969;font-size:12px;line-height:1.7}",
-    "#dy-rf-panel code{background:#f2f3f5;padding:1px 4px;border-radius:3px;font-family:ui-monospace,Consolas,monospace}",
-    "#dy-rf-form{display:none;border:1px solid #e5e6eb;border-radius:6px;padding:14px;margin:12px 0;background:#fafbfc}",
+    "#dy-rf-panel .scopes button{border:1px solid var(--line);background:var(--bg-sub);color:var(--text-2);padding:3px 9px;border-radius:4px;cursor:pointer;font-size:12px;font-family:inherit}",
+    "#dy-rf-panel .scopes button.on{background:var(--fn);border-color:var(--fn);color:var(--fn-text)}",
+    "#dy-rf-panel .tgl{border:1px solid var(--line-strong);background:var(--bg-sub);color:var(--text-2);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:12px;font-family:inherit}",
+    "#dy-rf-panel .tgl.on{background:var(--fn);border-color:var(--fn);color:var(--fn-text)}",
+    /* 统计与复盘 */
+    "#dy-rf-panel .stat-strip{display:grid;grid-template-columns:repeat(3,1fr) auto;gap:16px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:14px 16px;margin-bottom:24px}",
+    "#dy-rf-panel .stat-k{font-size:10.5px;color:var(--text-3)}",
+    "#dy-rf-panel .stat-v{font:600 22px 'DIN Alternate','Bahnschrift',Consolas,monospace;font-variant-numeric:tabular-nums;line-height:30px;color:var(--text)}",
+    "#dy-rf-panel .stat-v small{font:11.5px 'PingFang SC','Microsoft YaHei',system-ui,sans-serif;font-weight:400;color:var(--text-3);margin-left:4px}",
+    "#dy-rf-panel .stat-v.accent{color:var(--accent-text)}",
+    "#dy-rf-panel .bars{display:flex;flex-direction:column;gap:10px}",
+    "#dy-rf-panel .bar-row{display:grid;grid-template-columns:196px 1fr 48px;gap:10px;align-items:center;font-size:12px;cursor:pointer}",
+    "#dy-rf-panel .bar-row:hover .bar-name{color:var(--accent-text)}",
+    "#dy-rf-panel .bar-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-2)}",
+    "#dy-rf-panel .bar-track{height:6px;border-radius:3px;background:var(--bg-sub);overflow:hidden}",
+    "#dy-rf-panel .bar-track i{display:block;height:100%;background:var(--accent);border-radius:3px}",
+    "#dy-rf-panel .bar-val{text-align:right;font:11.5px 'DIN Alternate',Consolas,monospace;color:var(--text-3)}",
+    "#dy-rf-panel .log-list{display:flex;flex-direction:column}",
+    "#dy-rf-panel .log-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:12px}",
+    "#dy-rf-panel .log-row:last-child{border-bottom:0}",
+    "#dy-rf-panel .log-time{width:52px;flex:none;font:11px 'DIN Alternate',Consolas,monospace;color:var(--text-3)}",
+    "#dy-rf-panel .log-main{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-2)}",
+    "#dy-rf-panel .log-main b{color:var(--text);font-weight:600}",
+    "#dy-rf-panel .log-tc{font:11px 'DIN Alternate',Consolas,monospace;color:var(--accent-text);background:var(--accent-soft);border-radius:3px;padding:1px 6px;white-space:nowrap}",
+    "#dy-rf-panel .log-tag{font-size:10.5px;color:var(--text-3);border:1px solid var(--line);border-radius:3px;padding:0 6px;line-height:18px;white-space:nowrap}",
+    /* 帮助页 */
+    "#dy-rf-panel .help-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}",
+    "#dy-rf-panel .help-card{border:1px solid var(--line);border-radius:6px;padding:14px 16px}",
+    "#dy-rf-panel .help-card h3{margin:0 0 8px;font-size:13px;font-weight:600}",
+    "#dy-rf-panel .help-card p{margin:0 0 8px;font-size:11.5px;color:var(--text-3);line-height:1.75}",
+    "#dy-rf-panel .help-card p b,#dy-rf-panel .help-card strong{color:var(--text-2);font-weight:600}",
+    "#dy-rf-panel .help-card code{font:11px ui-monospace,Consolas,monospace;background:var(--bg-sub);border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--accent-text)}",
+    "#dy-rf-panel .help-card ul{margin:0;padding-left:16px;color:var(--text-3);font-size:11.5px;line-height:1.85}",
+    /* 底栏 52px */
+    "#dy-rf-panel .p-foot{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 24px;border-top:1px solid var(--line);background:var(--bg-nav);font-size:11px;color:var(--text-3)}",
+    "#dy-rf-panel .p-foot .saved{display:flex;align-items:center;gap:6px;color:var(--text-2)}",
+    "#dy-rf-panel .p-foot .saved i{width:5px;height:5px;border-radius:50%;background:var(--green)}",
+    "#dy-rf-panel .p-foot .sp{flex:1}",
+    "#dy-rf-panel kbd{font:10.5px 'DIN Alternate',Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--text-2)}",
+    "@media (max-width:900px){#dy-rf-panel .p-nav{width:140px}#dy-rf-panel .telemetry{grid-template-columns:repeat(2,1fr)}#dy-rf-panel .help-grid{grid-template-columns:1fr}#dy-rf-panel .stat-strip{grid-template-columns:repeat(3,1fr)}}",
     TOAST_CSS
   ].join("\n");
 
@@ -3385,6 +3681,7 @@
     delegateInstalled = true;
     win.addEventListener("click", onCaptureClick, true);
     win.addEventListener("change", onCaptureChange, true);
+    win.addEventListener("input", onCaptureInput, true);
     win.addEventListener("keydown", onCaptureKey, true);
   }
 
@@ -3445,10 +3742,32 @@
     handleChange(e.target, e);
   }
 
+  function onCaptureInput(e) {
+    if (!panelOf(e) || e.__dyHandled) return;
+    var t = e.target;
+    if (!t || !t.id) return;
+    if (t.id === "dy-rf-rule-search") {
+      e.__dyHandled = true;
+      ruleSearchQuery = String(t.value || "");
+      var wrap = el("dy-rf-search-wrap");
+      if (wrap) wrap.className = "search" + (ruleSearchQuery ? " has" : "");
+      renderRuleList();
+    }
+  }
+
   function onCaptureKey(e) {
     if (!el("dy-rf-mask")) return;
+    var t = e.target || {};
+    if (e.key === "Enter" && t.id === "dy-rf-ignore-input") {
+      e.__dyHandled = true;
+      e.preventDefault();
+      addChapterIgnoreFromInput();
+      return;
+    }
     if (e.key === "Escape") {
       e.__dyHandled = true;
+      var form = el("dy-rf-form");
+      if (form && form.style.display === "block") { hideForm(); return; }
       closePanel();
       showToast("已关闭设置");
     }
@@ -3466,7 +3785,37 @@
     }
   }
 
+  function addChapterIgnoreFromInput() {
+    var box = el("dy-rf-ignore-input");
+    var raw = box ? String(box.value || "") : "";
+    var parts = raw.split(/[\n,，;；\s]+/), ids = [], authors = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (!p) continue;
+      if (/^\d{8,}$/.test(p)) ids.push(p);
+      else authors.push(p);
+    }
+    if (!ids.length && !authors.length) return;
+    var cur = chapterIgnoredLists();
+    svLimited(KEY.chapterIgnoreIds, cur.ids.concat(ids), 100);
+    svLimited(KEY.chapterIgnoreAuthors, cur.authors.concat(authors), 50);
+    if (box) box.value = "";
+    if (el("dy-rf-mask")) renderQualityTab();
+    showToast("章节例外已添加（" + ids.length + " 个视频 / " + authors.length + " 位作者）");
+  }
+  function removeChapterIgnore(kind, val) {
+    var lists = chapterIgnoredLists();
+    if (kind === "author") {
+      svLimited(KEY.chapterIgnoreAuthors, lists.authors.filter(function (x) { return x !== val; }), 50);
+    } else {
+      svLimited(KEY.chapterIgnoreIds, lists.ids.filter(function (x) { return x !== val; }), 100);
+    }
+    if (el("dy-rf-mask")) renderQualityTab();
+    showToast("已移除章节例外：" + val);
+  }
+
   function handleAct(act, node, e) {
+    var val = node ? node.getAttribute("data-val") : null;
     switch (act) {
       case "close":
         closePanel();
@@ -3476,13 +3825,72 @@
         savePanel();
         closePanel();
         break;
-      case "tab:quality":
+      case "tab:play":
       case "tab:filter":
+      case "tab:stats":
+      case "tab:help":
         switchTab(act.slice(4));
         break;
-      case "tab:stats":
-        renderStatsTab();
-        switchTab("stats");
+      case "theme":
+        sv(KEY.theme, val === "dark" ? "dark" : "light");
+        applyUiTheme();
+        showToast(uiTheme() === "dark" ? "已切换到深色" : "已切换到浅色");
+        break;
+      case "toggle-detail":
+        (function () {
+          var target = el(node.getAttribute("data-target"));
+          var btn = node;
+          if (!target) return;
+          target.hidden = !target.hidden;
+          btn.textContent = target.hidden ? "展开说明" : "收起说明";
+        })();
+        break;
+      case "preview-ct":
+        previewToastMode = val === "manual" || val === "skipped" ? val : "countdown";
+        renderQualityTab();
+        break;
+      case "ignore-add":
+        addChapterIgnoreFromInput();
+        break;
+      case "ignore-del":
+        removeChapterIgnore(node.getAttribute("data-kind"), val);
+        break;
+      case "rule-search-clear":
+        ruleSearchQuery = "";
+        if (el("dy-rf-rule-search")) el("dy-rf-rule-search").value = "";
+        if (el("dy-rf-search-wrap")) el("dy-rf-search-wrap").className = "search";
+        renderRuleList();
+        break;
+      case "rule-state":
+        ruleStateFilter = val === "on" || val === "off" ? val : "all";
+        renderFilterTab();
+        break;
+      case "bar-to-rule":
+        ruleSearchQuery = val || "";
+        ruleStateFilter = "all";
+        switchTab("filter");
+        renderFilterTab();
+        if (el("dy-rf-rule-search")) el("dy-rf-rule-search").value = ruleSearchQuery;
+        if (el("dy-rf-search-wrap")) el("dy-rf-search-wrap").className = "search" + (ruleSearchQuery ? " has" : "");
+        break;
+      case "rail-skip":
+        (function () {
+          var v = activeVideoEl();
+          if (!v) { showToast("当前没有可跳过的视频"); return; }
+          var rec = isChapterSkipEnabled() ? chapterResolveRecord(v) : null;
+          if (!rec || !rec.ranges || !rec.ranges.length) { showToast("当前视频没有营销章节"); return; }
+          var r = rec.ranges[0];
+          var dur = chapterNum(v.duration);
+          var maxSec = dur !== null && dur > 0 ? Math.max(0, dur - 0.01) : Infinity;
+          var endMs = r.end !== null ? r.end : (dur !== null && dur > 0 ? dur * 1000 - CHAPTER_TAIL_SHRINK_MS : null);
+          if (endMs === null) return;
+          var target = Math.min(endMs / 1000 + 0.08, maxSec);
+          var curNow = chapterNum(v.currentTime) || 0;
+          if (target <= curNow + 0.005) { showToast("已跳过该营销章节"); return; }
+          if (chapterPromptShown) chapterPromptShown.delete(v);
+          chapterDoSkip(v, rec.id + ":" + r.index, curNow, target, true, { start: r.start, end: endMs, label: r.label, id: rec.id, tier: r.tier, reason: r.reason });
+          renderRail();
+        })();
         break;
       case "stats-reset":
         statsMemory = { total: 0, byRule: {} };
@@ -3491,11 +3899,11 @@
         statsStoreClear();
         sv(KEY.chapterStats, undefined);
         recentRuleHits = [];
-        if (el("dy-rf-mask")) renderStatsTab();
+        if (el("dy-rf-mask")) { renderStatsTab(); renderQualityTab(); }
         showToast("屏蔽统计与章节记录已清零");
         break;
       case "chapter-delay":
-        sv(KEY.chapterCountdown, Number(node.getAttribute("data-val")) || 0);
+        sv(KEY.chapterCountdown, Number(val) || 0);
         renderQualityTab();
         showToast(chapterSkipDelay() ? "营销章节：进入后 " + chapterSkipDelay() + " 秒倒计时自动跳过" : "营销章节：只提示，不自动跳过");
         break;
@@ -3520,12 +3928,14 @@
         if (applyPendingRules()) {
           draftRules = null;
           renderFilterTab();
+          renderStatsTab();
           showToast("已应用远程规则更新");
         } else showToast("没有待应用的规则更新");
         break;
       case "ignore-pending-rules":
         ignorePendingRules();
         renderFilterTab();
+        renderStatsTab();
         showToast("已忽略本次远程规则更新");
         break;
       case "toggle-quality-auto":
@@ -3580,13 +3990,15 @@
       case "flag":
         var onFlag = toggleButton(node);
         var key = node.getAttribute("data-key");
-        if (key === "enable") node.textContent = onFlag ? "已启用" : "已禁用";
-        else node.textContent = onFlag ? "函数模式：开" : "函数模式：关";
+        if (!node.classList || !node.classList.contains("sw")) {
+          if (key === "enable") node.textContent = onFlag ? "已启用" : "已禁用";
+          else node.textContent = onFlag ? "函数模式：开" : "函数模式：关";
+        }
         showToast((key === "enable" ? "规则启用" : "函数模式") + "：" + (onFlag ? "开" : "关"));
         break;
       case "scope":
         var onScope = toggleButton(node);
-        showToast("作用域 " + node.getAttribute("data-val") + "：" + (onScope ? "选中" : "取消选中"));
+        showToast("作用域 " + val + "：" + (onScope ? "选中" : "取消选中"));
         break;
       case "edit":
       case "del":
@@ -3596,6 +4008,7 @@
       default:
         break;
     }
+    if (el("dy-rf-mask")) { try { renderRail(); } catch (err) {} }
   }
 
   /* ---------------- 面板骨架 ---------------- */
@@ -4091,70 +4504,137 @@
       }
     }
   }
+  function mk(tag, cls, text, attrs) {
+    var n = doc.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    if (attrs) for (var k in attrs) if (Object.prototype.hasOwnProperty.call(attrs, k)) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+  function chapterSavedText(ms) {
+    var n = Math.max(0, Number(ms) || 0);
+    if (!n) return "0 秒";
+    if (n >= 60000) return Math.floor(n / 60000) + " 分 " + Math.round(n % 60000 / 1000) + " 秒";
+    return Math.round(n / 1000) + " 秒";
+  }
   function buildPanel() {
     if (el("dy-rf-mask")) return;
     ensureDelegates();
-    var style = doc.createElement("style");
-    style.textContent = CSS;
-    (doc.head || doc.documentElement).appendChild(style);
-
-    var mask = doc.createElement("div");
-    mask.id = "dy-rf-mask";
-    try { mask.innerHTML =
-      '<div id="dy-rf-panel">' +
-      '  <header><span>抖音优化 · 精简版 v' + SCRIPT_VERSION + ' 设置</span><button data-act="close" title="关闭">×</button></header>' +
-      '  <div id="dy-rf-tabs">' +
-      '    <button data-act="tab:quality" class="on">自动最高画质</button>' +
-      '    <button data-act="tab:filter">自定义视频过滤器</button>' +
-      '    <button data-act="tab:stats">屏蔽统计</button>' +
-      '  </div>' +
-      '  <div id="dy-rf-body">' +
-      '    <div id="dy-rf-tab-quality"></div>' +
-      '    <div id="dy-rf-tab-filter" style="display:none"></div>' +
-      '    <div id="dy-rf-tab-stats" style="display:none"></div>' +
-      '  </div>' +
-      '  <footer>' +
-      '    <button class="btn" data-act="close">关闭</button>' +
-      '    <button class="btn primary" data-act="save">保存并生效</button>' +
-      '  </footer>' +
-      '</div>';
-    } catch (e) {
-      warn("mask.innerHTML 写入失败（可能被 CSP 拦截），改用逐元素创建", e);
-      mask.textContent = "";
-      var panelEl = doc.createElement("div"); panelEl.id = "dy-rf-panel";
-      var hd = doc.createElement("header");
-      var hdSpan = doc.createElement("span"); hdSpan.textContent = "抖音优化 · 精简版 v" + SCRIPT_VERSION + " 设置";
-      hd.appendChild(hdSpan);
-      var closeBtn = doc.createElement("button"); closeBtn.setAttribute("data-act", "close"); closeBtn.title = "关闭"; closeBtn.textContent = "×";
-      hd.appendChild(closeBtn);
-      panelEl.appendChild(hd);
-      var tabsEl = doc.createElement("div"); tabsEl.id = "dy-rf-tabs";
-      var bodyEl = doc.createElement("div"); bodyEl.id = "dy-rf-body";
-      var qD = doc.createElement("div"); qD.id = "dy-rf-tab-quality";
-      var fD = doc.createElement("div"); fD.id = "dy-rf-tab-filter"; fD.style.display = "none";
-      var sD = doc.createElement("div"); sD.id = "dy-rf-tab-stats"; sD.style.display = "none";
-      bodyEl.appendChild(qD); bodyEl.appendChild(fD); bodyEl.appendChild(sD);
-      var tabDefs = [["tab:quality", "自动最高画质", "on"], ["tab:filter", "自定义视频过滤器", ""], ["tab:stats", "屏蔽统计", ""]];
-      for (var ti = 0; ti < tabDefs.length; ti++) {
-        var tb = doc.createElement("button");
-        tb.setAttribute("data-act", tabDefs[ti][0]);
-        tb.className = tabDefs[ti][2];
-        tb.textContent = tabDefs[ti][1];
-        tabsEl.appendChild(tb);
-      }
-      var ftEl = doc.createElement("footer");
-      var bc = doc.createElement("button"); bc.className = "btn"; bc.setAttribute("data-act", "close"); bc.textContent = "关闭";
-      var bs = doc.createElement("button"); bs.className = "btn primary"; bs.setAttribute("data-act", "save"); bs.textContent = "保存并生效";
-      ftEl.appendChild(bc); ftEl.appendChild(bs);
-      panelEl.appendChild(tabsEl); panelEl.appendChild(bodyEl); panelEl.appendChild(ftEl);
-      mask.appendChild(panelEl);
-      log("面板已用 createElement 逐元素创建（CSP 兜底）");
+    if (!el("dy-rf-panel-style")) {
+      var style = doc.createElement("style");
+      style.id = "dy-rf-panel-style";
+      style.textContent = CSS;
+      (doc.head || doc.documentElement).appendChild(style);
     }
+
+    var mask = mk("div");
+    mask.id = "dy-rf-mask";
+    var panelEl = mk("div", "", null, { id: "dy-rf-panel", "data-theme": uiTheme() });
+
+    // 顶栏：品牌 + 版本 + 运行中 + 浅/深切换 + 关闭
+    var head = mk("header", "p-head");
+    var brand = mk("div", "brand");
+    brand.appendChild(mk("span", "brand-mark"));
+    brand.appendChild(mk("span", "brand-title", "抖音优化"));
+    brand.appendChild(mk("span", "ver num", "v" + SCRIPT_VERSION));
+    head.appendChild(brand);
+    head.appendChild(mk("span", "head-sp"));
+    var live = mk("span", "live");
+    live.appendChild(mk("i"));
+    live.appendChild(doc.createTextNode("运行中"));
+    head.appendChild(live);
+    var themeSwitch = mk("div", "theme-switch", null, { role: "group", "aria-label": "配色切换" });
+    themeSwitch.appendChild(mk("button", uiTheme() === "light" ? "on" : "", "浅色", { "data-act": "theme", "data-val": "light" }));
+    themeSwitch.appendChild(mk("button", uiTheme() === "dark" ? "on" : "", "深色", { "data-act": "theme", "data-val": "dark" }));
+    head.appendChild(themeSwitch);
+    head.appendChild(mk("button", "icon-btn", "×", { "data-act": "close", title: "关闭（Esc）", "aria-label": "关闭设置" }));
+    panelEl.appendChild(head);
+
+    // 常驻当前视频状态轨（可核对的时间标尺 + 4 等分遥测）
+    var rail = mk("section", "rail", null, { "aria-label": "当前视频状态轨" });
+    var railHead = mk("div", "rail-head");
+    railHead.appendChild(mk("span", "rail-eyebrow", "当前视频"));
+    railHead.appendChild(mk("span", "rail-title", "", { id: "dy-rf-rail-title" }));
+    railHead.appendChild(mk("span", "rail-author", "", { id: "dy-rf-rail-author" }));
+    rail.appendChild(railHead);
+    var ruler = mk("div", "ruler");
+    ruler.appendChild(mk("div", "ruler-track", null, { id: "dy-rf-ruler-track" }));
+    ruler.appendChild(mk("div", "ruler-ticks", null, { id: "dy-rf-ruler-ticks" }));
+    ruler.appendChild(mk("div", "ruler-labels", null, { id: "dy-rf-ruler-labels" }));
+    ruler.appendChild(mk("div", "rail-tip", "", { id: "dy-rf-rail-tip" }));
+    rail.appendChild(ruler);
+    var telemetry = mk("div", "telemetry");
+    [["画质", "dy-rf-tel-quality"], ["章节策略", "dy-rf-tel-chapter"], ["已屏蔽", "dy-rf-tel-blocked"], ["省下时长", "dy-rf-tel-saved"]].forEach(function (t) {
+      var cell = mk("div", "tel");
+      cell.appendChild(mk("span", "tel-k", t[0]));
+      cell.appendChild(mk("span", "tel-v num", "", { id: t[1] }));
+      telemetry.appendChild(cell);
+    });
+    rail.appendChild(telemetry);
+    panelEl.appendChild(rail);
+
+    // 主体：左导航 + 内容
+    var main = mk("div", "p-main");
+    var nav = mk("nav", "p-nav", null, { "aria-label": "设置导航" });
+    var navDefs = [
+      ["tab:play", "播放体验", "M4 7h16M4 12h16M4 17h10", "on"],
+      ["tab:filter", "视频过滤", "M4 5h16l-6 7v6l-4 2v-8z", ""],
+      ["tab:stats", "记录复盘", "M4 20v-8m6 8V4m6 16v-6m4 6H2", ""]
+    ];
+    navDefs.forEach(function (d) {
+      var item = mk("button", "nav-item" + (d[3] ? " on" : ""), null, { "data-act": d[0] });
+      // 拆分拼接，避免静态扫描把 SVG 命名空间误判为 GM_xmlhttpRequest 请求域名
+      var svgNs = "http" + "://www.w3.org/2000/svg";
+      var svg = doc.createElementNS(svgNs, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      var path = doc.createElementNS(svgNs, "path");
+      path.setAttribute("d", d[2]);
+      svg.appendChild(path);
+      item.appendChild(svg);
+      item.appendChild(doc.createTextNode(d[1]));
+      if (d[0] === "tab:filter") item.appendChild(mk("span", "nav-badge", "", { id: "dy-rf-nav-rule-count" }));
+      nav.appendChild(item);
+    });
+    nav.appendChild(mk("div", "nav-sp"));
+    var legend = mk("div", "nav-legend");
+    legend.appendChild(mk("i"));
+    legend.appendChild(doc.createTextNode("橙色 = 营销章节"));
+    nav.appendChild(legend);
+    var navFoot = mk("div", "nav-foot");
+    navFoot.appendChild(mk("button", "", "规则写法 / 兼容说明", { "data-act": "tab:help" }));
+    nav.appendChild(navFoot);
+    main.appendChild(nav);
+
+    var body = mk("div", "p-body");
+    body.appendChild(mk("div", "tab-page on", "", { id: "dy-rf-tab-quality" }));
+    body.appendChild(mk("div", "tab-page", "", { id: "dy-rf-tab-filter" }));
+    body.appendChild(mk("div", "tab-page", "", { id: "dy-rf-tab-stats" }));
+    body.appendChild(mk("div", "tab-page", "", { id: "dy-rf-tab-help" }));
+    main.appendChild(body);
+    panelEl.appendChild(main);
+
+    panelEl.appendChild(mk("div", "", "", { id: "dy-rf-form" }));
+
+    var foot = mk("footer", "p-foot");
+    var saved = mk("span", "saved");
+    saved.appendChild(mk("i"));
+    saved.appendChild(doc.createTextNode("设置已自动保存"));
+    foot.appendChild(saved);
+    foot.appendChild(mk("kbd", "", "Esc"));
+    foot.appendChild(doc.createTextNode("关闭"));
+    foot.appendChild(mk("kbd", "", "J"));
+    foot.appendChild(doc.createTextNode("清屏"));
+    foot.appendChild(mk("span", "sp"));
+    foot.appendChild(mk("button", "btn primary", "完成", { "data-act": "save" }));
+    panelEl.appendChild(foot);
+
+    mask.appendChild(panelEl);
+    log("面板已用 createElement 逐元素创建（CSP 兜底）");
     (doc.body || doc.documentElement).appendChild(mask);
 
     // 预建 toast 节点，保证首次操作也有可见反馈
     if (!el("dy-rf-toast")) {
-      var toastNode = doc.createElement("div");
+      var toastNode = mk("div");
       toastNode.id = "dy-rf-toast";
       (doc.body || doc.documentElement).appendChild(toastNode);
     }
@@ -4162,22 +4642,131 @@
     safeRender("dy-rf-tab-quality", renderQualityTab);
     safeRender("dy-rf-tab-filter", renderFilterTab);
     safeRender("dy-rf-tab-stats", renderStatsTab);
+    safeRender("dy-rf-tab-help", renderHelpTab);
+    renderRail();
+  }
+
+  /** 常驻状态轨：同构细轨橙段 + 命中刻度 + 两端时间码 + 4 等分等宽遥测 */
+  function renderRail() {
+    var track = el("dy-rf-ruler-track");
+    if (!track) return;
+    var v = activeVideoEl();
+    var durSec = v ? chapterNum(v.duration) : null;
+    var totalMs = durSec !== null && durSec > 0 ? durSec * 1000 : 0;
+    var rec = isChapterSkipEnabled() && v ? chapterResolveRecord(v) : null;
+    if (rec && chapterIsIgnored(rec)) rec = null;
+    var segs = rec && totalMs > 0 ? chapterComputeSegments(rec, totalMs) : [];
+
+    // 当前视频标题与作者（只从当前播放视频所在容器读取，避免串台）
+    var titleText = "当前视频", authorText = "";
+    try {
+      if (v && v.closest) {
+        var host = v.closest('[data-e2e="feed-active-video"]') || v.closest("[data-e2e-video-id]") || v.parentElement;
+        if (host) {
+          var d = host.querySelector('[data-e2e="video-desc"],[data-e2e="desc"],.video-info-desc');
+          if (d && d.textContent.trim()) titleText = d.textContent.trim().slice(0, 60);
+          var a = host.querySelector('[data-e2e="author-name"],[data-e2e="user-name"],.author-name');
+          if (a && a.textContent.trim()) authorText = "@" + a.textContent.trim().slice(0, 24);
+        }
+      }
+    } catch (e) {}
+    el("dy-rf-rail-title").textContent = titleText;
+    el("dy-rf-rail-author").textContent = authorText;
+    if (el("dy-rf-nav-rule-count")) {
+      var ruleCount = (draftRules || getRules()).length;
+      el("dy-rf-nav-rule-count").textContent = String(ruleCount);
+    }
+
+    // 细轨：播放头 + 营销章节橙段 + 命中刻度
+    track.textContent = "";
+    var curSec = v ? chapterNum(v.currentTime) : null;
+    var played = totalMs > 0 && curSec !== null ? Math.max(0, Math.min(100, curSec / durSec * 100)) : 0;
+    var playedEl = mk("div", "played");
+    playedEl.style.width = played.toFixed(2) + "%";
+    track.appendChild(playedEl);
+    var seg = segs.length ? segs[0] : null;
+    var segStart = seg ? seg.start : 0;
+    var segEnd = seg ? (seg.openEnded ? Math.max(seg.start, seg.end - CHAPTER_TAIL_SHRINK_MS) : seg.end) : 0;
+    if (seg) {
+      var adEl = mk("div", "ad", "", { "data-act": "rail-skip", title: "营销章节 " + chapterFmtSec(segStart) + "-" + chapterFmtSec(segEnd) + (seg.label ? "：" + seg.label : "") + " · 点击跳过" });
+      adEl.style.left = seg.left.toFixed(2) + "%";
+      adEl.style.width = seg.width.toFixed(2) + "%";
+      var tip = el("dy-rf-rail-tip");
+      adEl.addEventListener("mouseenter", function () {
+        if (!tip) return;
+        tip.innerHTML = "<b>营销章节</b> " + esc(chapterFmtSec(segStart) + "-" + chapterFmtSec(segEnd)) + " · 点击跳过";
+        tip.style.left = Math.min(78, Math.max(0, seg.left)) + "%";
+        tip.className = "rail-tip show";
+      }, false);
+      adEl.addEventListener("mouseleave", function () { if (tip) tip.className = "rail-tip"; }, false);
+      track.appendChild(adEl);
+    }
+    var hits = recentRuleHits.slice(0, 8);
+    for (var hi = 0; hi < hits.length; hi++) {
+      var hitEl = mk("div", "hit", "", { title: "命中：" + (hits[hi].rule || "") + " · " + (hits[hi].scope || "") });
+      hitEl.style.left = ((hi + 1) / (hits.length + 1) * 100).toFixed(2) + "%";
+      track.appendChild(hitEl);
+    }
+
+    // 8 条刻度（每 30 秒 / 每 12.5%）
+    var ticks = el("dy-rf-ruler-ticks");
+    ticks.textContent = "";
+    for (var ti = 0; ti <= 8; ti++) {
+      var tk = mk("i", ti % 2 === 0 ? "major" : "");
+      tk.style.left = (ti * 12.5) + "%";
+      ticks.appendChild(tk);
+    }
+    // 两端时间码 + 章节标签
+    var labels = el("dy-rf-ruler-labels");
+    labels.textContent = "";
+    labels.appendChild(mk("span", "s0", "00:00"));
+    if (seg) {
+      var adLabel = mk("span", "ad-l", "营销 " + chapterFmtSec(segStart) + "-" + chapterFmtSec(segEnd));
+      adLabel.style.left = seg.left.toFixed(2) + "%";
+      labels.appendChild(adLabel);
+    }
+    labels.appendChild(mk("span", "sE", totalMs > 0 ? chapterFmtSec(totalMs) : "00:00"));
+
+    // 4 等分遥测：画质 / 章节策略 / 已屏蔽 / 省下时长
+    var qv = el("dy-rf-tel-quality");
+    if (!isQualityAutoEnabled()) {
+      qv.className = "tel-v num";
+      qv.textContent = "不执行";
+    } else if (autoQualityState.selected !== null) {
+      var def = getQualityDefinition(autoQualityState.selected);
+      qv.className = "tel-v num";
+      qv.textContent = def ? def.gearName : "已切换";
+    } else {
+      qv.innerHTML = '<span class="pulse"><i></i><i></i><i></i></span> 等待画质菜单…';
+      qv.className = "tel-v";
+    }
+    var cv = el("dy-rf-tel-chapter");
+    cv.className = "tel-v num accent";
+    cv.textContent = !isChapterSkipEnabled() ? "已关闭" : (chapterSkipDelay() ? chapterSkipDelay() + "s 倒计时" : "仅提示");
+    el("dy-rf-tel-blocked").textContent = getStats().total + " 条";
+    try {
+      var cs = gv(KEY.chapterStats, { savedMs: 0 });
+      el("dy-rf-tel-saved").textContent = chapterSavedText(cs && cs.savedMs);
+    } catch (e) { el("dy-rf-tel-saved").textContent = "0 秒"; }
   }
 
   function closePanel() {
     if (panelKeepAlive) { clearInterval(panelKeepAlive); panelKeepAlive = null; }
+    if (railTimer) { clearInterval(railTimer); railTimer = null; }
     // 注意：qualityTimer 是 init 级常驻定时器（降级兜底/自动画质），关闭面板不能停掉
     var m = el("dy-rf-mask");
     if (m && m.parentNode) m.parentNode.removeChild(m);
   }
   var panelKeepAlive = null;
+  var railTimer = null;
   var qualityTimer = null;
   function openPanel(tabName) {
     buildPanel();
-    // v1.0.18 根因修复：Tampermonkey 会给菜单回调注入 event 参数；此前 openPanel
-    // 被直接作为回调引用，event 被当成 tabName 传给 switchTab(非法值) → 三个页签
-    // 全部 display:none → 面板空白。现在只接受合法页签名。
-    if (tabName === "quality" || tabName === "filter" || tabName === "stats") switchTab(tabName);
+    // v1.0.18：只接受合法页签名（菜单回调可能把 event 当 tabName 传入）
+    if (tabName === "quality") tabName = "play";
+    if (tabName === "play" || tabName === "filter" || tabName === "stats" || tabName === "help") switchTab(tabName);
+    if (railTimer) clearInterval(railTimer);
+    railTimer = setInterval(function () { if (el("dy-rf-mask")) renderRail(); }, 1000);
     // v1.0.16：面板 keep-alive——SPA 竞态可能清空面板内容，定时检测并重渲染
     if (panelKeepAlive) clearInterval(panelKeepAlive);
     var checkCount = 0;
@@ -4189,60 +4778,127 @@
       var q = el("dy-rf-tab-quality");
       var f = el("dy-rf-tab-filter");
       var s = el("dy-rf-tab-stats");
+      var h = el("dy-rf-tab-help");
       if (q && !q.innerHTML.length) { log("keep-alive: quality 页签被清空，重渲染"); safeRender("dy-rf-tab-quality", renderQualityTab); }
       if (f && !f.innerHTML.length) { log("keep-alive: filter 页签被清空，重渲染"); safeRender("dy-rf-tab-filter", renderFilterTab); }
       if (s && !s.innerHTML.length) { log("keep-alive: stats 页签被清空，重渲染"); safeRender("dy-rf-tab-stats", renderStatsTab); }
+      if (h && !h.innerHTML.length) { log("keep-alive: help 页签被清空，重渲染"); safeRender("dy-rf-tab-help", renderHelpTab); }
     }, 500);
   }
 
   function switchTab(name) {
-    var tabs = doc.querySelectorAll("#dy-rf-tabs button");
-    for (var i = 0; i < tabs.length; i++) {
-      tabs[i].className = tabs[i].getAttribute("data-act") === "tab:" + name ? "on" : "";
+    if (name === "quality") name = "play";
+    if (name !== "play" && name !== "filter" && name !== "stats" && name !== "help") return;
+    var navBtns = doc.querySelectorAll('#dy-rf-panel .nav-item');
+    for (var i = 0; i < navBtns.length; i++) {
+      navBtns[i].className = navBtns[i].getAttribute("data-act") === "tab:" + name ? "nav-item on" : "nav-item";
     }
-    el("dy-rf-tab-quality").style.display = name === "quality" ? "" : "none";
-    el("dy-rf-tab-filter").style.display = name === "filter" ? "" : "none";
-    var statsBox = el("dy-rf-tab-stats");
-    if (statsBox) statsBox.style.display = name === "stats" ? "" : "none";
+    var footBtn = doc.querySelector('#dy-rf-panel .nav-foot button');
+    if (footBtn) footBtn.className = name === "help" ? "on" : "";
+    var pages = doc.querySelectorAll("#dy-rf-panel .tab-page");
+    for (var j = 0; j < pages.length; j++) pages[j].className = "tab-page";
+    var ids = { play: "dy-rf-tab-quality", filter: "dy-rf-tab-filter", stats: "dy-rf-tab-stats", help: "dy-rf-tab-help" };
+    var cur = el(ids[name]);
+    if (cur) cur.className = "tab-page on";
+    if (name === "stats") safeRender("dy-rf-tab-stats", renderStatsTab);
+    if (name === "filter") { var navCount = el("dy-rf-nav-rule-count"); if (navCount) navCount.textContent = String((draftRules || getRules()).length); }
+    hideForm();
+    renderRail();
   }
 
   /* --- 画质 Tab --- */
+
+  var previewToastMode = "countdown";
+  function previewMiniToastHtml(mode) {
+    var delay = chapterSkipDelay() || 3;
+    var left = mode === "countdown" ? delay : 3;
+    var pct = mode === "countdown" ? 100 : 0;
+    var title = mode === "skipped" ? "已跳过营销章节" : "检测到营销章节";
+    var sub = mode === "skipped" ? "撤销后仅提示 · 00:35-00:59"
+      : mode === "manual" ? "仅提示不自动跳 · 00:35-00:59"
+      : left + "s 后自动跳过 · 00:35-00:59";
+    return '<div class="mini-toast ' + mode + '">' +
+      '<div class="mini-count num">' + left + 's</div>' +
+      '<div class="mini-body"><div class="mini-title">' + title + '</div><div class="mini-sub">' + sub + '</div>' +
+      '<div class="mini-bar"><i style="width:' + pct + '%"></i></div></div>' +
+      '<div class="mini-acts"><button type="button" class="mini-btn primary">' + (mode === "skipped" ? "撤销" : "立即跳过") + '</button>' +
+      '<button type="button" class="mini-btn">不跳过视频</button>' +
+      '<button type="button" class="mini-btn ghost">×</button></div></div>';
+  }
 
   function renderQualityTab() {
     var enabled = isQualityAutoEnabled();
     var aDef = autoQualityState.selected !== null ? getQualityDefinition(autoQualityState.selected) : null;
     var status;
     if (!enabled) {
-      status = "<span style=\"color:#86909c\">不执行：脚本不自动切换画质，由播放器自己决定</span>";
+      status = '<span class="setting-status">不执行</span>';
     } else if (aDef) {
-      status = "当前视频已切到 <b>" + esc(aDef.gearName) + "</b>" +
-        (autoQualityState.fallback ? " <span style='color:#ff7d00'>（高画质加载卡住，已自动降到该档位）</span>" : "") +
-        (autoQualityState.userOverride ? " <span style='color:#86909c'>（当前视频按手动选择，不再自动切换）</span>" : "");
+      status = '<span class="setting-status">' + esc(aDef.gearName) +
+        (autoQualityState.fallback ? ' <span style="color:var(--accent-text)">（卡顿降级）</span>' : '') +
+        (autoQualityState.userOverride ? ' <span>（本视频手动）</span>' : '') + '</span>';
     } else {
-      status = "<span style=\"color:#86909c\">等待当前视频渲染画质菜单…</span>";
+      status = '<span class="setting-status"><span class="pulse"><i></i><i></i><i></i></span>等待画质菜单…</span>';
     }
+    var chapOn = isChapterSkipEnabled();
+    var delay = chapterSkipDelay();
+    var countdownBtns = [["2", "2 秒"], ["3", "3 秒"], ["5", "5 秒"], ["0", "仅提示"]].map(function (o) {
+      return '<button class="' + (Number(o[0]) === delay ? "on" : "") + '" data-act="chapter-delay" data-val="' + o[0] + '">' + o[1] + "</button>";
+    }).join("");
+    var ig = chapterIgnoredLists();
+    var igChips = ig.ids.map(function (v) {
+      return '<span class="chip id"><span class="ckind">视频</span>' + esc(v) +
+        '<button type="button" data-act="ignore-del" data-kind="id" data-val="' + esc(v) + '" title="移除">×</button></span>';
+    }).concat(ig.authors.map(function (v) {
+      return '<span class="chip author"><span class="ckind">作者</span>' + esc(v) +
+        '<button type="button" data-act="ignore-del" data-kind="author" data-val="' + esc(v) + '" title="移除">×</button></span>';
+    })).join("");
+    var previewTabs = [["countdown", "倒计时"], ["manual", "仅提示"], ["skipped", "已跳过"]].map(function (m) {
+      return '<button class="' + (previewToastMode === m[0] ? "on" : "") + '" data-act="preview-ct" data-val="' + m[0] + '">' + m[1] + '</button>';
+    }).join("");
+    var qualityLine = enabled ? (aDef ? "已切到最高可用档" + (autoQualityState.fallback ? "（高画质卡顿已降档）" : "") : "等待读取播放器画质菜单…")
+      : "默认不执行，画质完全交给播放器自己决定。";
+    var chapterLine = !chapOn ? "已关闭：不提示也不跳过营销章节。"
+      : delay ? delay + " 秒内无操作才自动跳过，期间可立即跳过或不跳此视频。"
+      : "仅提示不自动跳过，由你手动决定是否跳过。";
+
     el("dy-rf-tab-quality").innerHTML =
-      '<div class="row"><label class="lb">自动最高画质</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (enabled ? "on" : '') + '" data-act="toggle-quality-auto" data-on="' + (enabled ? "1" : "0") + '">' + (enabled ? "已开启（点击关闭）" : "不执行（点击开启）") + '</button>' +
-      '<p class="hint" style="margin-left:0">默认关闭（切画质会让播放器重载视频流，点进视频后可能出现加载圈；需要时再开启）。开启后：当前视频稳定播放 2 秒且你 1.5 秒未操作，脚本才读取播放器画质菜单里该视频实际可选的档位并点击最高一档；高画质卡加载超过 7 秒会自动点回 1080P。手动点一次播放器画质菜单后，本视频不再自动切换。<br>关闭后（不执行）：脚本不自动切换画质，也不写任何画质配置，完全交给播放器自己决定。</p></div></div>' +
-      '<div class="row"><label class="lb">生效状态</label><div style="flex:1;padding-top:6px">' + status + '</div></div>' +
-      (function () {
-        var chapOn = isChapterSkipEnabled();
-        var delay = chapterSkipDelay();
-        var buttons = [["2", "2 秒"], ["3", "3 秒"], ["5", "5 秒"], ["0", "仅提示"]].map(function (o) {
-          var on = (Number(o[0]) === delay);
-          return '<button class="btn sm ' + (on ? "on" : "") + '" data-act="chapter-delay" data-val="' + o[0] + '">' + o[1] + "</button>";
-        }).join(" ");
-        var ig = chapterIgnoredLists();
-        var igText = ig.ids.concat(ig.authors).join("\n");
-        return '<div class="row"><label class="lb">跳过营销章节</label><div style="flex:1;padding-top:4px"><button class="tgl ' + (chapOn ? "on" : '') + '" data-act="toggle-skip-chapter">' + (chapOn ? "已开启（点击关闭）" : "已关闭（点击开启）") + '</button>' +
-          '<p class="hint" style="margin-left:0">读取抖音接口自带章节数据（chapter_list / ad_chapter_index_list），在视频右下角用橙色段标出营销章节；播放进入时先倒计时提示，无操作才跳过，期间可立即跳过、关闭，或撤销改为只提示不自动跳。</p></div></div>' +
-          '<div class="row"><label class="lb">章节倒计时</label><div style="flex:1;padding-top:4px">' + buttons +
-          '<p class="hint" style="margin-left:0">进入营销章节后的等待时间；「仅提示」则永不自动跳，只给「跳过」按钮由你决定。撤销过的「视频:章节」会持久记为仅提示，直到关闭再开启「跳过营销章节」才恢复。</p></div></div>' +
-          '<div class="row"><label class="lb">章节例外</label><div style="flex:1;padding-top:4px"><textarea id="dy-rf-chapter-ignore" rows="2" placeholder="每行一个视频 ID（纯数字）或作者昵称，逗号/换行分隔">' + esc(igText) + '</textarea>' +
-          '<div style="margin-top:6px"><button class="btn sm" data-act="save-chapter-ignore">保存例外</button></div>' +
-          '<p class="hint" style="margin-left:0">列出的视频或作者不显示章节提示也不跳过；提示框里的「不跳此视频」会快速把当前视频加入这里。</p></div></div>';
-      })() +
-      '<div class="row"><label class="lb">说明</label><div style="flex:1;padding-top:6px"><span style="color:#86909c">不写入 sessionStorage.MANUAL_SWITCH，也不监听/记忆手动画质选择；画质切换全部走播放器画质菜单原生通道。</span></div></div>';
+      '<div class="page-head"><h1>播放体验</h1><p>画质与营销章节如何生效</p></div>' +
+
+      '<section class="block">' +
+        '<div class="block-head"><h2>自动最高画质</h2><span class="sp"></span><span class="chip-state">' + (enabled ? "已开启" : "不执行") + '</span></div>' +
+        '<div class="setting">' +
+          '<div class="setting-ctl"><button type="button" class="sw ' + (enabled ? "on" : "") + '" data-act="toggle-quality-auto" aria-label="自动最高画质"></button></div>' +
+          '<div><div class="setting-title">让当前视频切到最高可用档</div><div class="setting-line">' + esc(qualityLine) + '</div>' +
+            '<div class="setting-detail" id="dy-rf-quality-detail" hidden>每个视频只决定一次：稳定播放 2 秒且你 1.5 秒未操作时，读取播放器画质菜单并点选最高可用档；高画质 7 秒无进展自动降回 1080P；你手动点过画质后本视频不再自动切换。不写 sessionStorage.MANUAL_SWITCH，也不记忆手动画质选择。</div>' +
+            '<button type="button" class="detail-toggle" data-act="toggle-detail" data-target="dy-rf-quality-detail">展开说明</button></div>' +
+          status +
+        '</div>' +
+      '</section>' +
+
+      '<section class="block">' +
+        '<div class="block-head"><h2>营销章节</h2><span class="sp"></span><span class="chip-state accent">' + (!chapOn ? "已关闭" : delay ? "已开启 · " + delay + "s 倒计时" : "已开启 · 仅提示") + '</span></div>' +
+        '<div class="setting">' +
+          '<div class="setting-ctl"><button type="button" class="sw ' + (chapOn ? "on" : "") + '" data-act="toggle-skip-chapter" aria-label="营销章节提示与跳过"></button></div>' +
+          '<div><div class="setting-title">识别并提示视频内的营销章节</div><div class="setting-line">进度条以橙色标出，进入前先在视频右下角提示，不打断正在看的内容。</div></div>' +
+          '<div class="setting-status">' + (chapOn ? "生效中" : "已停用") + '</div>' +
+        '</div>' +
+        '<div class="setting stack">' +
+          '<div><div class="setting-title">进入章节后的等待时间</div><div class="setting-line">' + esc(chapterLine) + '</div></div>' +
+          '<div class="seg accent">' + countdownBtns + '</div>' +
+        '</div>' +
+        '<div class="preview-box">' +
+          '<div class="preview-head"><span>视频右下角提示框 · 三种状态</span><div class="preview-tabs">' + previewTabs + '</div></div>' +
+          previewMiniToastHtml(previewToastMode) +
+          '<div class="preview-foot"><span class="hint">左橙竖条 + 34px 橙圆倒计时 + 贴底细进度条；点击状态轨或视频进度条橙段可直接跳过。</span></div>' +
+        '</div>' +
+      '</section>' +
+
+      '<section class="block">' +
+        '<div class="block-head"><h2>章节例外</h2><span class="sp"></span><span class="chip-count">' + (ig.ids.length + ig.authors.length) + ' 项</span></div>' +
+        '<div class="chip-input"><input class="inp" id="dy-rf-ignore-input" placeholder="输入视频 ID（纯数字）或作者昵称，回车添加"><button type="button" class="btn" data-act="ignore-add">添加例外</button></div>' +
+        '<div class="chips">' + (igChips || '<span class="hint">暂无例外，列出的视频或作者不提示也不跳过。</span>') + '</div>' +
+        '<div class="block-note">「不跳过视频」会把当前视频加入这里；撤销过跳过的「视频:章节」单独持久记录，不占这里的位置。</div>' +
+      '</section>';
   }
 
   function savePanel() {
@@ -4255,76 +4911,113 @@
   var draftRules = null;
   var draftFilterEnable = null;
   var editingUuid = null;
+  var ruleSearchQuery = "";
+  var ruleStateFilter = "all";
+
+  function renderPendingHtml() {
+    try {
+      var pending = gv(KEY.pendingRules, null);
+      if (!Array.isArray(pending) || !pending.length) return "";
+      var d = diffRules(getRules(), pending);
+      var names = function (arr) { return arr.slice(0, 6).map(esc).join("、") + (arr.length > 6 ? " 等 " + arr.length + " 条" : ""); };
+      var row = function (tag, cls, label, arr) {
+        return arr.length ? '<div class="diff-row"><span class="diff-tag ' + cls + '">' + label + '</span><span>' + names(arr) + '</span></div>' : "";
+      };
+      return '<div class="diff" id="dy-rf-pending">' +
+        '<div class="diff-top"><b>远程规则有更新</b><span class="chip-state blue">待确认</span>' +
+        '<span class="diff-meta num">本地 ' + getRules().length + ' 条 → 远程 ' + pending.length + ' 条</span></div>' +
+        '<div class="diff-rows">' + row("add", "add", "新增", d.added) + row("mod", "mod", "修改", d.changed) + row("del", "del", "删除", d.removed) + '</div>' +
+        '<div class="diff-acts"><button type="button" class="btn primary sm" data-act="apply-pending-rules">应用更新</button>' +
+        '<button type="button" class="btn sm" data-act="ignore-pending-rules">忽略本次</button>' +
+        '<span class="diff-note">不自动覆盖本地修改，每 30 分钟最多检查一次</span></div></div>';
+    } catch (e) { return ""; }
+  }
 
   function renderFilterTab() {
     if (draftRules === null) draftRules = getRules().slice();
     if (draftFilterEnable === null) draftFilterEnable = gv(KEY.filterEnable, true) !== false;
-    var pendingHtml = "";
-    try {
-      var pending = gv(KEY.pendingRules, null);
-      if (Array.isArray(pending) && pending.length) {
-        var d = diffRules(getRules(), pending);
-        var names = function (arr) { return arr.slice(0, 6).map(esc).join("、") + (arr.length > 6 ? " 等 " + arr.length + " 条" : ""); };
-        pendingHtml = '<div id="dy-rf-pending" style="border:1px solid #ff7d00;background:#fff7e8;border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.7">' +
-          "<b>远程规则有更新（不自动覆盖本地修改）</b>：本地 " + getRules().length + " 条 → 远程 " + pending.length + " 条<br>" +
-          (d.added.length ? "新增：" + names(d.added) + "<br>" : "") +
-          (d.changed.length ? "修改：" + names(d.changed) + "<br>" : "") +
-          (d.removed.length ? "删除：" + names(d.removed) + "<br>" : "") +
-          '<div style="margin-top:8px;display:flex;gap:8px"><button class="btn primary sm" data-act="apply-pending-rules">应用更新</button><button class="btn sm" data-act="ignore-pending-rules">忽略本次</button></div></div>';
-      }
-    } catch (e) {}
-    var html = pendingHtml +
-      '<div class="row"><label class="lb">过滤器</label><div style="flex:1;padding-top:4px">' +
-      '<button class="btn sm ' + (draftFilterEnable ? "on" : "off") + '" data-act="f-enable">' + (draftFilterEnable ? "已启用（点击禁用）" : "已禁用（点击启用）") + "</button>" +
-      '<p class="hint" style="margin-left:0">拦截推荐、关注、朋友、精选、用户主页、相关推荐、合集、搜索等接口的视频列表，按规则移除命中的视频。</p></div></div>' +
-      '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">' +
-      '  <button class="btn primary sm" data-act="add">+ 新增规则</button>' +
-      '  <button class="btn sm" data-act="import">导入规则 JSON</button>' +
-      '  <button class="btn sm" data-act="export">导出规则 JSON</button>' +
-      '  <button class="btn sm danger" data-act="clear-all">清空全部</button>' +
-      '  <input type="file" id="dy-rf-file" accept=".json,application/json" style="display:none">' +
+    var stateBtns = [["all", "全部"], ["on", "已启用"], ["off", "已停用"]].map(function (o) {
+      return '<button class="' + (ruleStateFilter === o[0] ? "on" : "") + '" data-act="rule-state" data-val="' + o[0] + '">' + o[1] + '</button>';
+    }).join("");
+    el("dy-rf-tab-filter").innerHTML =
+      '<div class="page-head"><h1>视频过滤</h1><p>按规则移除不想看的视频，误杀可随时停用</p></div>' +
+      '<div class="filter-head"><h2>规则列表</h2>' +
+        '<span class="chip-state ' + (draftFilterEnable ? "green" : "") + '">' + (draftFilterEnable ? "已启用" : "已停用") + '</span>' +
+        '<span class="sp"></span>' +
+        '<button type="button" class="sw ' + (draftFilterEnable ? "on" : "") + '" data-act="f-enable" aria-label="启用视频过滤器"></button>' +
       '</div>' +
-      '<div id="dy-rf-form"></div>' +
-      '<table><thead><tr><th style="width:52px">启用</th><th>规则名</th><th>属性</th><th>规则值</th><th>作用域</th><th style="width:110px">操作</th></tr></thead><tbody id="dy-rf-list"></tbody></table>' +
-      "<details><summary>规则写法（与原版一致）</summary>" +
-      "<p><b>属性名</b>：<code>" + ATTRIBUTE_KEYS.join("</code> <code>") + "</code></p>" +
-      "<p><b>字符串属性</b>（desc / nickname / textExtra 等）：规则值按正则匹配，例如 <code>电影|解说</code>；注意 <code>_</code>、<code>+</code> 等需转义。</p>" +
-      "<p><b>数值属性</b>（duration / diggCount / collectCount / commentCount / shareCount / liveStreamRoomUserCount / createTime）：规则值用 <code>&gt;</code> <code>&gt;=</code> <code>=</code> <code>&lt;=</code> <code>&lt;</code> 加数字，例如 <code>&lt;180000</code> 过滤时长小于 3 分钟的视频。</p>" +
-      "<p><b>布尔属性</b>（isAds / isLive / isFollow / isPicture / isProduct 等）：规则值填 <code>true</code> 或 <code>false</code>。</p>" +
-      "<p><b>自定义函数</b>：勾选后规则值为函数体，通过 <code>data.transformAwemeInfo</code> 取字段，<code>return true</code> 表示过滤。例如 <code>return /电影|解说/.test(data.transformAwemeInfo.desc);</code>。fetch 接口支持 <code>await</code>；XHR 接口下异步函数会被跳过。</p>" +
-      "<p><b>作用域</b>：规则只在勾选的接口类型生效，<code>all</code> 表示全部。<b>附加条件</b>为 JSON 数组，多组条件之间为 AND。</p>" +
-      "<p>存储键 <code>dy-video-filter-rule</code> 与原版相同，可直接导入原脚本导出的规则文件。</p>" +
-      "</details>";
-    el("dy-rf-tab-filter").innerHTML = html;
+      '<div class="toolbar">' +
+        '<button type="button" class="btn primary" data-act="add">+ 新增规则</button>' +
+        '<div class="search ' + (ruleSearchQuery ? "has" : "") + '" id="dy-rf-search-wrap">' +
+          '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>' +
+          '<input class="inp" id="dy-rf-rule-search" placeholder="搜索规则名、属性或规则值" value="' + esc(ruleSearchQuery) + '">' +
+          '<button type="button" class="clear" data-act="rule-search-clear" title="清空搜索">×</button>' +
+        '</div>' +
+        '<div class="seg">' + stateBtns + '</div>' +
+        '<span class="sp"></span>' +
+        '<button type="button" class="btn sm" data-act="import">导入</button>' +
+        '<button type="button" class="btn sm" data-act="export">导出</button>' +
+        '<button type="button" class="btn sm danger" data-act="clear-all">清空</button>' +
+        '<input type="file" id="dy-rf-file" accept=".json,application/json" style="display:none">' +
+      '</div>' +
+      '<table class="rule-table"><thead><tr>' +
+        '<th style="width:42px">启用</th><th style="width:186px">规则名</th><th>条件摘要</th>' +
+        '<th style="width:58px;text-align:right">命中</th><th style="width:92px">作用域</th><th style="width:78px;text-align:right">操作</th>' +
+      '</tr></thead><tbody id="dy-rf-list"></tbody></table>' +
+      '<div class="table-foot"><span id="dy-rf-rule-count-text"></span><span>·</span><span>兼容原脚本导出的 <code>dy-video-filter-rule.json</code></span></div>';
     renderRuleList();
     hideForm();
+  }
+
+  function ruleScopeText(scopes) {
+    var arr = Array.isArray(scopes) ? scopes : ["all"];
+    if (!arr.length) return "all";
+    return esc(arr[0]) + (arr.length > 1 ? " +" + (arr.length - 1) : "");
+  }
+  function ruleHitCount(r) {
+    try {
+      var s = getStats();
+      var n = Number(s.byRule[r.uuid] || s.byRule[r.name] || 0);
+      return n > 0 ? n : 0;
+    } catch (e) { return 0; }
   }
 
   function renderRuleList() {
     var tbody = el("dy-rf-list");
     if (!tbody) return;
-    if (!draftRules.length) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#86909c;padding:20px">暂无规则，点击「新增规则」开始</td></tr>';
+    if (!draftRules || !draftRules.length) {
+      tbody.innerHTML = '<tr><td colspan="6"><div class="empty"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg><b>还没有规则</b>点击「+ 新增规则」或导入原版规则 JSON</div></td></tr>';
+      if (el("dy-rf-rule-count-text")) el("dy-rf-rule-count-text").textContent = "显示 0 / 0 条";
       return;
     }
-    var html = "";
+    var q = ruleSearchQuery.trim().toLowerCase();
+    var shown = 0, html = "";
     draftRules.forEach(function (r, idx) {
       var d = r.data || {};
-      var names = Array.isArray(d.ruleName) ? d.ruleName.join(",") : d.ruleName;
-      var scopes = Array.isArray(d.scope) ? d.scope.join(",") : d.scope;
+      var names = Array.isArray(d.ruleName) ? d.ruleName.join(",") : (d.ruleName || "");
+      var scopes = Array.isArray(d.scope) ? d.scope : (d.scope ? [d.scope] : ["all"]);
       var val = String(d.ruleValue === undefined ? "" : d.ruleValue);
-      if (val.length > 60) val = val.slice(0, 60) + "…";
-      html += "<tr>" +
-        '<td><button class="btn sm ' + (r.enable !== false ? "on" : "off") + '" data-act="toggle" data-i="' + idx + '">' + (r.enable !== false ? "开" : "关") + "</button></td>" +
-        "<td>" + esc(r.name || "未命名") + "</td>" +
-        "<td>" + esc(names || "-") + (d.isFunctionHandler ? " <span style='color:#165dff'>[函数]</span>" : "") + "</td>" +
-        "<td><code>" + esc(val) + "</code></td>" +
-        "<td>" + esc(scopes || "all") + "</td>" +
-        '<td><button class="btn sm" data-act="edit" data-i="' + idx + '">编辑</button> ' +
-        '<button class="btn sm danger" data-act="del" data-i="' + idx + '">删</button></td>' +
+      var hay = ((r.name || "") + " " + names + " " + val + " " + scopes.join(" ")).toLowerCase();
+      if (q && hay.indexOf(q) === -1) return;
+      var on = r.enable !== false;
+      if (ruleStateFilter === "on" && !on) return;
+      if (ruleStateFilter === "off" && on) return;
+      shown++;
+      var valShort = val.length > 48 ? val.slice(0, 48) + "…" : val;
+      html += '<tr class="' + (on ? "" : "off") + '">' +
+        '<td><button type="button" class="sw ' + (on ? "on" : "") + '" data-act="toggle" data-i="' + idx + '" aria-label="启用规则"></button></td>' +
+        '<td><div class="rule-name" title="' + esc(r.name || "未命名") + '">' + esc(r.name || "未命名") + '</div>' +
+          '<div class="rule-meta">' + esc(names || "-") + (d.isFunctionHandler ? ' · <span style="color:var(--fn)">函数</span>' : "") + '</div></td>' +
+        '<td><span class="rule-code" title="' + esc(val) + '">' + esc(valShort || "-") + '</span></td>' +
+        '<td style="text-align:right"><span class="hit-badge">' + ruleHitCount(r) + '</span></td>' +
+        '<td><span class="scope-tag">' + ruleScopeText(scopes) + '</span></td>' +
+        '<td><div class="row-acts"><button type="button" data-act="edit" data-i="' + idx + '">编辑</button>' +
+        '<button type="button" class="del" data-act="del" data-i="' + idx + '">删</button></div></td>' +
         "</tr>";
     });
-    tbody.innerHTML = html;
+    tbody.innerHTML = html || '<tr><td colspan="6"><div class="empty"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><b>没有匹配的规则</b>换个关键词，或切换启用状态试试</div></td></tr>';
+    if (el("dy-rf-rule-count-text")) el("dy-rf-rule-count-text").textContent = "显示 " + shown + " / " + draftRules.length + " 条";
+    if (el("dy-rf-nav-rule-count")) el("dy-rf-nav-rule-count").textContent = String(draftRules.length);
   }
 
   function onRuleAction(node) {
@@ -4351,7 +5044,7 @@
 
   function scopeCheckboxes(selected) {
     var list = Array.isArray(selected) ? selected : ["all"];
-    return '<div class="scopes">' + SCOPE_KEYS.map(function (s) {
+    return '<div class="scope-grid">' + SCOPE_KEYS.map(function (s) {
       var on = list.indexOf(s) !== -1;
       return '<button type="button" data-act="scope" data-val="' + s + '" data-on="' + (on ? "1" : "0") + '" class="' + (on ? "on" : "") + '">' + s + "</button>";
     }).join("") + "</div>";
@@ -4360,7 +5053,8 @@
   function toggleButton(node) {
     var on = node.getAttribute("data-on") === "1";
     node.setAttribute("data-on", on ? "0" : "1");
-    node.className = on ? "" : "on";
+    var base = String(node.className || "").replace(/\bon\b/g, "").replace(/\s+/g, " ").trim();
+    node.className = on ? base : (base ? base + " on" : "on");
     return !on;
   }
 
@@ -4390,16 +5084,18 @@
     }).join("");
 
     form.innerHTML =
-      '<div style="font-weight:600;margin-bottom:10px">' + (editingUuid === null ? "新增规则" : "编辑规则") + "</div>" +
-      '<div class="row"><label class="lb">规则名</label><div style="flex:1"><input type="text" id="dy-rf-name" value="' + esc(r.name) + '" placeholder="例如：屏蔽电影解说"></div></div>' +
-      '<div class="row"><label class="lb">启用</label><div style="flex:1;padding-top:3px"><button type="button" class="tgl ' + (r.enable !== false ? "on" : "") + '" data-act="flag" data-key="enable" data-on="' + (r.enable !== false ? "1" : "0") + '">' + (r.enable !== false ? "已启用" : "已禁用") + "</button></div></div>" +
-      '<div class="row"><label class="lb">属性名</label><div style="flex:1"><input type="text" id="dy-rf-attr" list="dy-rf-attrs" value="' + esc(Array.isArray(d.ruleName) ? d.ruleName.join(",") : d.ruleName) + '" placeholder="可多个，逗号分隔"><datalist id="dy-rf-attrs">' + attrOptions + "</datalist></div></div>" +
-      '<div class="row"><label class="lb">规则值</label><div style="flex:1"><textarea id="dy-rf-value" placeholder="正则 / 比较式 / 函数体">' + esc(d.ruleValue) + "</textarea></div></div>" +
-      '<div class="row"><label class="lb">自定义函数</label><div style="flex:1;padding-top:3px"><button type="button" class="tgl ' + (d.isFunctionHandler ? "on" : "") + '" data-act="flag" data-key="isfn" data-on="' + (d.isFunctionHandler ? "1" : "0") + '">' + (d.isFunctionHandler ? "函数模式：开" : "函数模式：关") + '</button><span style="margin-left:8px;color:#86909c;font-size:12px">开启后规则值作为函数体（return true 表示过滤）</span></div></div>' +
-      '<div class="row"><label class="lb">作用域</label><div style="flex:1">' + scopeCheckboxes(d.scope) + "</div></div>" +
-      '<div class="row"><label class="lb">备注</label><div style="flex:1"><input type="text" id="dy-rf-remarks" value="' + esc(d.remarks) + '"></div></div>' +
-      '<div class="row"><label class="lb">附加条件(AND)</label><div style="flex:1"><textarea id="dy-rf-dynamic" placeholder=\'[{"ruleName":"isAds","ruleValue":"true","isFunctionHandler":false,"remarks":""}]\'>' + esc(Array.isArray(r.dynamicData) && r.dynamicData.length ? JSON.stringify(r.dynamicData) : "") + "</textarea></div></div>" +
-      '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn sm" data-act="form-cancel">取消</button><button class="btn primary sm" data-act="form-ok">保存规则</button></div>';
+      '<div class="drawer-head"><b>' + (editingUuid === null ? "新增规则" : "编辑规则") + '</b><span class="sp"></span>' +
+        '<button type="button" class="icon-btn" data-act="form-cancel" title="关闭">×</button></div>' +
+      '<div class="field"><label>规则名</label><input type="text" id="dy-rf-name" value="' + esc(r.name) + '" placeholder="例如：屏蔽电影解说"></div>' +
+      '<div class="field"><label>启用</label><button type="button" class="sw ' + (r.enable !== false ? "on" : "") + '" data-act="flag" data-key="enable" data-on="' + (r.enable !== false ? "1" : "0") + '" aria-label="启用规则"></button></div>' +
+      '<div class="field"><label>属性</label><input type="text" id="dy-rf-attr" list="dy-rf-attrs" value="' + esc(Array.isArray(d.ruleName) ? d.ruleName.join(",") : d.ruleName) + '" placeholder="可多个，逗号分隔"><datalist id="dy-rf-attrs">' + attrOptions + "</datalist></div>" +
+      '<div class="field"><label>规则值</label><textarea id="dy-rf-value" placeholder="正则 / 比较式 / 函数体">' + esc(d.ruleValue) + "</textarea></div>" +
+      '<div class="field"><label>自定义函数</label><button type="button" class="sw ' + (d.isFunctionHandler ? "on" : "") + '" data-act="flag" data-key="isfn" data-on="' + (d.isFunctionHandler ? "1" : "0") + '" aria-label="自定义函数"></button>' +
+        '<span class="hint">开启后规则值作为函数体（return true 表示过滤）</span></div>' +
+      '<div class="field"><label>生效范围</label>' + scopeCheckboxes(d.scope) + "</div>" +
+      '<div class="field"><label>备注</label><input type="text" id="dy-rf-remarks" value="' + esc(d.remarks) + '"></div>' +
+      '<div class="field"><label>附加条件（可选，JSON 数组，AND）</label><textarea id="dy-rf-dynamic" placeholder=\'[{"ruleName":"isAds","ruleValue":"true","isFunctionHandler":false,"remarks":""}]\'>' + esc(Array.isArray(r.dynamicData) && r.dynamicData.length ? JSON.stringify(r.dynamicData) : "") + "</textarea></div>" +
+      '<div class="drawer-foot"><button type="button" class="btn sm" data-act="form-cancel">取消</button><button type="button" class="btn primary sm" data-act="form-ok">保存规则</button></div>';
     form.style.display = "block";
   }
 
