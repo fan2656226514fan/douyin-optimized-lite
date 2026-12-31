@@ -136,6 +136,10 @@ node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存
 
 ## 版本
 
+**2.11.3**（修复隐藏直播/AI 卡片仍有声音）：
+- DOM 守卫隐藏卡片时同时 `pause + muted + volume=0 + 移除 autoplay`，监听 `play` 立即再暂停静音；补扫时对已标记卡片持续静音
+- 自测 286 项、hook 测试 15 项全过
+
 **2.11.2**（首屏 SSR 直播/AI 卡片守卫 + 弹窗内提示归属 + 字段补齐）：
 - 根因：推荐页首屏视频由 SSR（ `__pace_f` / `RENDER_DATA`）内嵌、不经 XHR/fetch，接口层过滤器完全看不到，因此首屏的「作者声明：内容由 AI 生成」视频与直播卡片都会漏出；同时补齐新版直播/AI 声明字段以防接口形态变化
 - AI：`riskInfoContentOf` 兼容数组/嵌套对象及 `declaration_info` / `ai_generation_info` / `author_artificial_label` / `aweme_label` / `aigc_info`；`detectAigc` 补 `author_artificial_label` / `aigc_clip`；声明文案补「内容为AI技术制作」「疑似使用了AI生成技术」；规则 `rule-aigc-text` 同步扩词

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.11.2
+// @version      2.11.3
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,6 +64,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.11.3（修复隐藏直播/AI 卡片仍有声音）：
+ *   - DOM 守卫隐藏卡片时同时 pause + muted + volume=0 + 移除 autoplay，并监听 play 事件立即再暂停静音；
+ *   - 每次补扫都会对已标记卡片再次静音，防止 SPA 重建 video 后重新出声。
  *
  * v2.11.2（首屏 SSR 直播/AI 卡片守卫 + 弹窗内提示归属 + 字段补齐）：
  *   - 推荐页首屏数据由 SSR（__pace_f / RENDER_DATA）内嵌不经 XHR/fetch，接口层过滤器看不到首屏直播卡片与
@@ -344,7 +348,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.11.2"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.11.3"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -2505,15 +2509,37 @@
     try { if (node.getClientRects) return node.getClientRects().length > 0; } catch (e) {}
     return true;
   }
+  /** 隐藏卡片必须同时静音并阻断自动重播，否则 visibility:hidden 下直播仍会出声 */
+  function feedDomSilence(card) {
+    try {
+      if (!card || !card.querySelectorAll) return false;
+      var ms = card.querySelectorAll("video,audio");
+      var hit = false;
+      for (var i = 0; i < ms.length; i++) {
+        var m = ms[i];
+        try { m.pause(); } catch (e) {}
+        try { m.muted = true; m.volume = 0; m.removeAttribute("autoplay"); } catch (e) {}
+        try {
+          if (!m.__dyRfSilenceBound) {
+            m.__dyRfSilenceBound = 1;
+            m.addEventListener("play", function () {
+              try { this.pause(); this.muted = true; this.volume = 0; } catch (e) {}
+            }, true);
+          }
+        } catch (e) {}
+        hit = true;
+      }
+      return hit;
+    } catch (e) { return false; }
+  }
   function feedDomMark(node, kind, text) {
     if (!node || node.nodeType !== 1) return false;
     try {
       if (node.hasAttribute && (node.hasAttribute("data-dy-rf-live") || node.hasAttribute("data-dy-rf-aigc"))) return false;
       var attr = kind === "live" ? "data-dy-rf-live" : "data-dy-rf-aigc";
       node.setAttribute(attr, "1");
-      var vs = node.querySelectorAll ? node.querySelectorAll("video") : [];
-      for (var i = 0; i < vs.length; i++) { try { if (vs[i].pause) vs[i].pause(); } catch (e) {} }
-      log("DOM 守卫：隐藏" + (kind === "live" ? "直播卡片" : "AI 声明视频") + "（" + String(text || "").slice(0, 40) + "）");
+      feedDomSilence(node);
+      log("DOM 守卫：隐藏" + (kind === "live" ? "直播卡片" : "AI 声明视频") + "并静音（" + String(text || "").slice(0, 40) + "）");
       return true;
     } catch (e) { return false; }
   }
@@ -2557,6 +2583,11 @@
       if (!opt.live && !opt.aigc) return;
       var sel = (opt.live ? '[data-e2e="feed-live"],[class*="LivePlayer_Preview"],' : "") +
         '[data-e2e="recommend-item"],[data-e2e="feed-item"],[data-e2e*="feed-card"],.dySwiperSlide';
+      // 已隐藏卡片持续静音：SPA 可能重建 video 或再次自动播放
+      try {
+        var marked = doc.querySelectorAll('[data-dy-rf-live],[data-dy-rf-aigc]');
+        for (var mi = 0; mi < marked.length; mi++) feedDomSilence(marked[mi]);
+      } catch (e) {}
       var cards = doc.querySelectorAll ? doc.querySelectorAll(sel) : [];
       for (var k = 0; k < cards.length && k < 24; k++) {
         var card = cards[k];
@@ -5771,6 +5802,7 @@
       getChapterManualKeys: function () { return chapterManualKeys; },
       KEY: KEY,
       report: report,
+      feedDomSilence: feedDomSilence,
       hideChapterToast: hideChapterToast,
       hasChapterToastAction: function () { return typeof chapterToastAction === "function"; },
       chapterConfirmToast: function () { if (chapterToastAction) chapterToastAction(); },

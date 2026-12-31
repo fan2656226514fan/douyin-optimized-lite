@@ -850,4 +850,14 @@ async function runV2Tests() {
   })();
   ok("代码约束：showToast/showChapterSkipToast/showChapterNotice/positionChapterToast 均按 el(\"dy-rf-panel\") 切换", /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.className = "show in-panel";/.test(code) && code.includes('t.className = el("dy-rf-panel") ? "notice show in-panel" : "notice show";') && code.includes('t.className = el("dy-rf-panel") ? mode + " show in-panel" : mode + " show";') && /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.style\.left = "";/.test(code));
 
+  (function () {
+    var media = { paused: false, muted: false, volume: 1, removedAutoplay: false, bound: false,
+      pause: function () { this.paused = true; },
+      removeAttribute: function (k) { if (k === "autoplay") this.removedAutoplay = true; },
+      addEventListener: function (t) { if (t === "play") this.bound = true; } };
+    var fakeCard = { querySelectorAll: function (sel) { return sel === "video,audio" ? [media] : []; } };
+    var hit = API.feedDomSilence(fakeCard);
+    ok("DOM 守卫隐藏直播/AI 卡片时同时静音并阻止再次自动播放", hit && media.paused && media.muted && media.volume === 0 && media.removedAutoplay && media.bound);
+  })();
+
 }
