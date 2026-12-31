@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.11.3
+// @version      2.12.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,6 +64,13 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.12.0（移除首屏 DOM 守卫，回归纯接口层过滤）：
+ *   - 删除 v2.11.2/2.11.3 的首屏 MutationObserver DOM 守卫与 visibility:hidden「空位」方案
+ *     （会造成隐藏但出声/空白卡位，且不是正常跳过）；过滤只走网络响应层，正常移除命中视频。
+ *   - 扩展 classify 内容流白名单（/web/tab/feed、/challenge/aweme、/hot/search/video/list）与
+ *     getListRef 常见键兜底，覆盖更多真实接口；保留 v2.11.2 的字段/判定引擎 P0 修正。
+ *   - 已知结构性限制：首屏 SSR（__pace_f/RENDER_DATA）不经 XHR/fetch，接口层过滤对首屏首条无效。
  *
  * v2.11.3（修复隐藏直播/AI 卡片仍有声音）：
  *   - DOM 守卫隐藏卡片时同时 pause + muted + volume=0 + 移除 autoplay，并监听 play 事件立即再暂停静音；
@@ -348,7 +355,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.11.3"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.12.0"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -1959,15 +1966,16 @@
 
   /** 返回 {scope, type}；type: 1..4 对应 4 种响应结构；未识别返回 null */
   function classify(urlString) {
-    // 快速预筛：所有被拦截的接口 URL 都含 /aweme/，其余请求直接跳过
-    if (typeof urlString !== "string" || urlString.indexOf("/aweme/") === -1) return null;
+    if (typeof urlString !== "string") return null;
     var pathname;
     try {
       pathname = new URL(urlString, win.location.href).pathname;
     } catch (e) {
       return null;
     }
-    if (pathname.indexOf("/aweme/v1/web/tab/feed") === 0) return { scope: "xhr-tab", type: 1 };
+    if (pathname.indexOf("/aweme/v1/web/tab/feed") === 0 ||
+        pathname.indexOf("/aweme/v1/web/web/tab/feed") === 0 ||
+        pathname.indexOf("/aweme/v1/web/challenge/aweme") === 0) return { scope: "xhr-tab", type: 1 };
     if (pathname.indexOf("/aweme/v1/web/aweme/post") === 0) return { scope: "xhr-userHome", type: 1 };
     if (pathname.indexOf("/aweme/v1/web/mix/aweme") === 0) return { scope: "xhr-mix", type: 1 };
     if (pathname.indexOf("/aweme/v1/web/aweme/related") === 0) return { scope: "xhr-related", type: 1 };
@@ -1978,11 +1986,12 @@
     if (pathname.indexOf("/aweme/v1/web/channel/feed") === 0 ||
         pathname.indexOf("/aweme/v1/web/channel/aweme") === 0) return { scope: "xhr-channel", type: 1 };
     if (pathname.indexOf("/aweme/v1/web/general/search/") === 0 ||
-        pathname.indexOf("/aweme/v1/web/search/") === 0) return { scope: "xhr-search", type: 4 };
+        pathname.indexOf("/aweme/v1/web/search/") === 0 ||
+        pathname.indexOf("/hot/search/video/list") !== -1) return { scope: "xhr-search", type: 4 };
     return null;
   }
 
-  /** 取响应里的视频列表数组引用（就地修改即可写回） */
+  /** 取响应里的视频列表数组引用（就地修改即可写回）；主形状取不到时按常见键兜底 */
   function getListRef(meta, data) {
     if (!isObj(data)) return null;
     var list = null;
@@ -1990,7 +1999,11 @@
     else if (meta.type === 2) list = data.data;
     else if (meta.type === 3) list = data.cards;
     else if (meta.type === 4) list = data.data;
-    return Array.isArray(list) ? list : null;
+    if (Array.isArray(list)) return list;
+    var inner = isObj(data.data) && !Array.isArray(data.data) ? data.data : null;
+    var candidates = [data.aweme_list, inner && inner.aweme_list, data.cards, inner && inner.data, data.items];
+    for (var i = 0; i < candidates.length; i++) if (Array.isArray(candidates[i])) return candidates[i];
+    return null;
   }
 
   /** 模块/搜索/follow 列表项把直播信息挂在 item 上，合并到 aweme 对象里统一判定 */
@@ -2197,12 +2210,9 @@
     ".basePlayerContainer.xgplayer-is-fullscreen.immersive-player-switch-on ", // 播放器自身的全屏状态类
     ":fullscreen .basePlayerContainer.immersive-player-switch-on " // 原生全屏元素（.slidelist）内的播放器
   ];
-  // 首屏 SSR DOM 守卫样式（供 STYLE_TWEAKS_CSS 注入，visibility:hidden 保留 slide 高度）
-  var FEED_DOM_GUARD_CSS = '[data-dy-rf-live="1"],[data-dy-rf-aigc="1"]{visibility:hidden !important;}';
   var STYLE_TWEAKS_CSS = (function () {
     var css = ".gear .semi-tooltip-wrapper{display:none !important;}" +
-      "[data-dy-rf-rest]{display:none !important;}" +
-      FEED_DOM_GUARD_CSS;
+      "[data-dy-rf-rest]{display:none !important;}";
     for (var i = 0; i < FS_CLEAR_PREFIXES.length; i++) {
       var p = FS_CLEAR_PREFIXES[i];
       // 隐藏底部控制条、视频信息层、提示/错误浮层（弹幕层 .danmu 不在此列，保持显示）
@@ -2467,163 +2477,6 @@
       restGuardInstalled = true;
       restGuardSchedule();
       try { doc.addEventListener("DOMContentLoaded", restGuardSchedule, { once: true }); } catch (e) {}
-    } catch (e) {}
-  }
-
-  /* =======================================================================
-   * 4.4b 首屏 SSR 卡片守卫（v2.11.2）
-   *
-   * 推荐页首次进入的视频由页面 SSR（__pace_f / RENDER_DATA）内嵌，不经 XHR/fetch，
-   * 因此接口层过滤器看不到首屏的直播卡片与 AI 声明视频。这里用与 restGuard 同款轻量
-   * MutationObserver 只识别两类高置信卡片：
-   *   1) 直播：[data-e2e="feed-live"] / LivePlayer_Preview，或「直播中」角标 +「进入直播间」文案
-   *   2) AI：明确的「作者声明：内容由 AI 生成」等声明横幅
-   * 命中后只给卡片打 data-dy-rf-live / data-dy-rf-aigc 并暂停其 video（visibility:hidden
-   * 保留布局高度，避免竖排轮播 translateY 错位），绝不派发合成滚轮/按键切视频。
-   * 用户主页与关闭过滤器时完全不启用，避免恢复慢加载。
-   * ===================================================================== */
-  var AI_DECL_DOM_RE = /作者(?:声明|提示)[：:]\s*[^。！]{0,20}(?:内容(?:由|为)\s*AI\s*(?:技术)?(?:生成|制作|合成)|本视频(?:由|为)\s*AI)|疑似使用\s*了?\s*AI\s*生成/;
-  var LIVE_BADGE_RE = /^(?:直播中|正在直播|直播进行中)$/;
-  var LIVE_ENTRY_RE = /进入直播间|去直播间|看直播/;
-  function feedDomGuardOptions() {
-    try {
-      if (!filterEnabled()) return { live: false, aigc: false };
-      var p = (win.location && win.location.pathname) || "";
-      if (p.indexOf("/user/") === 0 || p.indexOf("/profile") === 0) return { live: false, aigc: false };
-      var rules = getRules();
-      var on = { live: false, aigc: false };
-      for (var i = 0; i < rules.length; i++) {
-        var r = rules[i];
-        if (!r || r.enable === false) continue;
-        var id = r.uuid || r.name || "";
-        if (id === "rule-live") on.live = true;
-        if (id === "rule-aigc-field" || id === "rule-aigc-text") on.aigc = true;
-      }
-      return on;
-    } catch (e) { return { live: false, aigc: false }; }
-  }
-  function feedDomShortText(node) {
-    return ((node && node.textContent) || "").replace(/\s+/g, " ").trim();
-  }
-  function feedDomVisible(node) {
-    try { if (node.getClientRects) return node.getClientRects().length > 0; } catch (e) {}
-    return true;
-  }
-  /** 隐藏卡片必须同时静音并阻断自动重播，否则 visibility:hidden 下直播仍会出声 */
-  function feedDomSilence(card) {
-    try {
-      if (!card || !card.querySelectorAll) return false;
-      var ms = card.querySelectorAll("video,audio");
-      var hit = false;
-      for (var i = 0; i < ms.length; i++) {
-        var m = ms[i];
-        try { m.pause(); } catch (e) {}
-        try { m.muted = true; m.volume = 0; m.removeAttribute("autoplay"); } catch (e) {}
-        try {
-          if (!m.__dyRfSilenceBound) {
-            m.__dyRfSilenceBound = 1;
-            m.addEventListener("play", function () {
-              try { this.pause(); this.muted = true; this.volume = 0; } catch (e) {}
-            }, true);
-          }
-        } catch (e) {}
-        hit = true;
-      }
-      return hit;
-    } catch (e) { return false; }
-  }
-  function feedDomMark(node, kind, text) {
-    if (!node || node.nodeType !== 1) return false;
-    try {
-      if (node.hasAttribute && (node.hasAttribute("data-dy-rf-live") || node.hasAttribute("data-dy-rf-aigc"))) return false;
-      var attr = kind === "live" ? "data-dy-rf-live" : "data-dy-rf-aigc";
-      node.setAttribute(attr, "1");
-      feedDomSilence(node);
-      log("DOM 守卫：隐藏" + (kind === "live" ? "直播卡片" : "AI 声明视频") + "并静音（" + String(text || "").slice(0, 40) + "）");
-      return true;
-    } catch (e) { return false; }
-  }
-  function feedDomIsLiveCard(card) {
-    if (!card) return false;
-    try {
-      if (card.matches && card.matches('[data-e2e="feed-live"]')) return true;
-      if (card.querySelector && (card.querySelector('[data-e2e="feed-live"]') || card.querySelector('[class*="LivePlayer_Preview"]'))) return true;
-      var nodes = card.querySelectorAll ? card.querySelectorAll("span,div,button,a") : [];
-      var badge = false, entry = false;
-      for (var i = 0; i < nodes.length && i < 120; i++) {
-        var n = nodes[i];
-        if (!feedDomVisible(n)) continue;
-        var t = feedDomShortText(n);
-        if (!t || t.length > 40) continue;
-        if (LIVE_BADGE_RE.test(t)) badge = true;
-        if (LIVE_ENTRY_RE.test(t)) entry = true;
-        if (badge && entry) return true;
-      }
-    } catch (e) {}
-    return false;
-  }
-  function feedDomIsAigcCard(card) {
-    if (!card) return false;
-    try {
-      var nodes = card.querySelectorAll ? card.querySelectorAll("span,div,p") : [];
-      for (var i = 0; i < nodes.length && i < 120; i++) {
-        var n = nodes[i];
-        if (n.querySelector && n.querySelector("video")) continue;
-        var t = feedDomShortText(n);
-        if (!t || t.length > 120 || !feedDomVisible(n)) continue;
-        if (AI_DECL_DOM_RE.test(t)) return true;
-      }
-    } catch (e) {}
-    return false;
-  }
-  function feedDomGuardScan() {
-    try {
-      if (!doc.body) return;
-      var opt = feedDomGuardOptions();
-      if (!opt.live && !opt.aigc) return;
-      var sel = (opt.live ? '[data-e2e="feed-live"],[class*="LivePlayer_Preview"],' : "") +
-        '[data-e2e="recommend-item"],[data-e2e="feed-item"],[data-e2e*="feed-card"],.dySwiperSlide';
-      // 已隐藏卡片持续静音：SPA 可能重建 video 或再次自动播放
-      try {
-        var marked = doc.querySelectorAll('[data-dy-rf-live],[data-dy-rf-aigc]');
-        for (var mi = 0; mi < marked.length; mi++) feedDomSilence(marked[mi]);
-      } catch (e) {}
-      var cards = doc.querySelectorAll ? doc.querySelectorAll(sel) : [];
-      for (var k = 0; k < cards.length && k < 24; k++) {
-        var card = cards[k];
-        if (!card || card.nodeType !== 1) continue;
-        if (card.hasAttribute && (card.hasAttribute("data-dy-rf-live") || card.hasAttribute("data-dy-rf-aigc"))) continue;
-        if (card.closest && card.closest("[data-dy-rf-live],[data-dy-rf-aigc],#dy-rf-mask,#dy-rf-panel")) continue;
-        if (opt.live && feedDomIsLiveCard(card)) { feedDomMark(card, "live", "直播中"); continue; }
-        if (opt.aigc && feedDomIsAigcCard(card)) feedDomMark(card, "aigc", "作者声明：内容由 AI 生成");
-      }
-    } catch (e) {}
-  }
-  var feedDomGuardInstalled = false;
-  var feedDomGuardTimer = null;
-  function feedDomGuardSchedule() {
-    if (feedDomGuardTimer) return;
-    feedDomGuardTimer = setTimeout(function () { feedDomGuardTimer = null; feedDomGuardScan(); }, 150);
-  }
-  function installFeedDomGuard() {
-    try {
-      if (feedDomGuardInstalled) return;
-      var MO = win.MutationObserver || win.WebKitMutationObserver;
-      if (typeof MO !== "function") return;
-      var root = doc.documentElement;
-      if (!root) { setTimeout(installFeedDomGuard, 30); return; }
-      var ob = new MO(function (muts) {
-        for (var i = 0; i < muts.length; i++) {
-          var m = muts[i];
-          if (m.type === "childList" && m.addedNodes && m.addedNodes.length) { feedDomGuardSchedule(); return; }
-        }
-      });
-      ob.observe(root, { childList: true, subtree: true });
-      feedDomGuardInstalled = true;
-      feedDomGuardSchedule();
-      // 规则远程同步可能晚于首屏渲染，3 秒轻量补扫一次（无新增节点时也能兜住）
-      setInterval(feedDomGuardSchedule, 3000);
-      try { doc.addEventListener("DOMContentLoaded", feedDomGuardSchedule, { once: true }); } catch (e) {}
     } catch (e) {}
   }
 
@@ -5647,7 +5500,6 @@
       installStyleTweaks();
       installFsFill();
       installRestGuard();
-      installFeedDomGuard();
       installFetchHook();
       installXHRHook();
       GM_registerMenuCommand("抖音优化：设置", function () { openPanel(); });
@@ -5740,6 +5592,7 @@
       processResponseSync: processResponseSync,
       processResponseAsync: processResponseAsync,
       classify: classify,
+      getListRef: getListRef,
       scopeMatches: scopeMatches,
       extractCursorInfo: extractCursorInfo,
       buildNextRequest: buildNextRequest,
@@ -5759,14 +5612,6 @@
       fsFillSync: fsFillSync,
       fsHideSync: fsHideSync,
       restGuardScan: restGuardScan,
-      feedDomGuardScan: feedDomGuardScan,
-      feedDomGuardOptions: feedDomGuardOptions,
-      feedDomMark: feedDomMark,
-      feedDomIsLiveCard: feedDomIsLiveCard,
-      feedDomIsAigcCard: feedDomIsAigcCard,
-      AI_DECL_DOM_RE: AI_DECL_DOM_RE,
-      LIVE_BADGE_RE: LIVE_BADGE_RE,
-      LIVE_ENTRY_RE: LIVE_ENTRY_RE,
       CHAPTER_TOAST_CSS: CHAPTER_TOAST_CSS,
       positionChapterToast: positionChapterToast,
       showChapterSkipToast: showChapterSkipToast,
@@ -5802,7 +5647,6 @@
       getChapterManualKeys: function () { return chapterManualKeys; },
       KEY: KEY,
       report: report,
-      feedDomSilence: feedDomSilence,
       hideChapterToast: hideChapterToast,
       hasChapterToastAction: function () { return typeof chapterToastAction === "function"; },
       chapterConfirmToast: function () { if (chapterToastAction) chapterToastAction(); },

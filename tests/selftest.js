@@ -213,6 +213,15 @@ section("接口分类");
   ok(u.split("?")[0].split("/aweme/")[1], !!m && m.scope === s && m.type === t, m);
 });
 ok("无关接口忽略", API.classify("https://www.douyin.com/aweme/v1/web/aweme/detail/") === null);
+ok("内容流白名单扩展（web/tab/feed、challenge/aweme、hot/search/video/list）",
+  API.classify("https://www.douyin.com/aweme/v1/web/web/tab/feed/?count=10").scope === "xhr-tab" &&
+  API.classify("https://www.douyin.com/aweme/v1/web/challenge/aweme/?ch_id=1").scope === "xhr-tab" &&
+  API.classify("https://www.douyin.com/hot/search/video/list/?keyword=x").scope === "xhr-search");
+ok("getListRef 主形状缺失时按常见键兜底", (function () {
+  var arr = [{}];
+  return API.getListRef({ scope: "xhr-tab", type: 1 }, { data: { aweme_list: arr } }) === arr &&
+    API.getListRef({ scope: "xhr-module", type: 3 }, { aweme_list: arr }) === arr;
+})());
 
 /* ---------- 6. 响应改写 ---------- */
 section("响应改写");
@@ -764,58 +773,6 @@ async function runV2Tests() {
     return res.removed === 1 && JSON.parse(res.text).cards.length === 1;
   })());
 
-  // ---- v2.11.2：首屏 SSR DOM 守卫 ----
-  section("v2.11.2 首屏 SSR DOM 守卫");
-  ok("DOM 守卫 CSS 使用 visibility:hidden 保留 slide 高度", API.STYLE_TWEAKS_CSS.includes('[data-dy-rf-live="1"],[data-dy-rf-aigc="1"]{visibility:hidden !important;}'));
-  ok("DOM 守卫正则：AI 声明与直播角标/入口精确识别", API.AI_DECL_DOM_RE.test("作者声明：内容由 AI 生成") && API.AI_DECL_DOM_RE.test("作者提示：内容为AI技术制作，虚构内容请谨慎甄别") && !API.AI_DECL_DOM_RE.test("作者声明：个人观点，仅供参考") && API.LIVE_BADGE_RE.test("直播中") && API.LIVE_ENTRY_RE.test("点击或按↓进入直播间"));
-  (function () {
-    var prevRules = store[API.KEY.rules];
-    var prevPath = win.location.pathname;
-    API.saveRules([{ enable: true, uuid: "rule-live" }, { enable: true, uuid: "rule-aigc-field" }]);
-    ok("DOM 守卫选项：推荐页启用 live/aigc", API.feedDomGuardOptions().live === true && API.feedDomGuardOptions().aigc === true);
-    win.location.pathname = "/user/123";
-    ok("DOM 守卫选项：用户主页不启用", API.feedDomGuardOptions().live === false && API.feedDomGuardOptions().aigc === false);
-    win.location.pathname = prevPath;
-    API.saveRules(prevRules || []);
-  })();
-  (function () {
-    function mk(tag, text, attrs, kids) {
-      return {
-        nodeType: 1, tagName: tag, textContent: text || "", attrs: attrs || {}, children: kids || [],
-        matches(sel) { return sel.indexOf('data-e2e="feed-live"') !== -1 && this.attrs["data-e2e"] === "feed-live"; },
-        querySelector(sel) {
-          if (sel.indexOf("feed-live") !== -1) return this.children.find(function (c) { return c.attrs && c.attrs["data-e2e"] === "feed-live"; }) || null;
-          if (sel.indexOf("LivePlayer_Preview") !== -1) return this.children.find(function (c) { return c.className && c.className.indexOf("LivePlayer_Preview") !== -1; }) || null;
-          return null;
-        },
-        querySelectorAll(sel) {
-          var tags = sel.split(",").map(function (s) { return s.trim().toLowerCase(); });
-          return this.children.filter(function (c) { return tags.indexOf((c.tagName || "").toLowerCase()) !== -1; });
-        },
-        getAttribute(k) { return this.attrs[k]; },
-        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
-        setAttribute(k, v) { this.attrs[k] = String(v); },
-        getClientRects() { return [{ width: 10, height: 10 }]; },
-        closest() { return null; }
-      };
-    }
-    var liveCard = mk("DIV", "", { "data-e2e": "feed-live" }, [
-      mk("DIV", "直播中", { tagName: "div" }),
-      mk("DIV", "点击或按↓进入直播间"),
-      Object.assign(mk("VIDEO"), { pause() { this.paused = true; } })
-    ]);
-    var aigcCard = mk("DIV", "", { "data-e2e": "recommend-item" }, [
-      mk("SPAN", "作者声明：内容由 AI 生成"),
-      Object.assign(mk("VIDEO"), { pause() { this.paused = true; } })
-    ]);
-    var normalCard = mk("DIV", "", { "data-e2e": "recommend-item" }, [mk("SPAN", "今天去公园玩了")]);
-    ok("DOM 守卫：直播卡片识别与打标暂停视频", API.feedDomIsLiveCard(liveCard) === true && API.feedDomMark(liveCard, "live", "直播中") === true && liveCard.attrs["data-dy-rf-live"] === "1" && liveCard.children[2].paused === true);
-    ok("DOM 守卫：AI 声明卡片识别与打标暂停视频", API.feedDomIsAigcCard(aigcCard) === true && API.feedDomMark(aigcCard, "aigc", "作者声明：内容由 AI 生成") === true && aigcCard.attrs["data-dy-rf-aigc"] === "1" && aigcCard.children[1].paused === true);
-    ok("DOM 守卫：普通卡片不识别不打标", API.feedDomIsLiveCard(normalCard) === false && API.feedDomIsAigcCard(normalCard) === false && !normalCard.attrs["data-dy-rf-live"] && !normalCard.attrs["data-dy-rf-aigc"]);
-    ok("DOM 守卫：重复打标幂等", API.feedDomMark(liveCard, "live", "直播中") === false);
-    ok("DOM 守卫：feedDomGuardScan 空 DOM 安全返回", (function () { API.feedDomGuardScan(); return true; })());
-  })();
-
   // ---- v2.11.2：设置面板打开时提示框归属与居中置底 ----
   section("v2.11.2 弹窗内提示框定位");
   ok("TOAST_CSS / CHAPTER_TOAST_CSS 含 .in-panel 居中置底规则", API.TOAST_CSS.includes("#dy-rf-toast.in-panel{top:auto;bottom:88px}") && API.CHAPTER_TOAST_CSS.includes("#dy-rf-chapter-toast.in-panel{right:auto;bottom:88px;left:50%;transform:translateX(-50%)}"));
@@ -850,14 +807,5 @@ async function runV2Tests() {
   })();
   ok("代码约束：showToast/showChapterSkipToast/showChapterNotice/positionChapterToast 均按 el(\"dy-rf-panel\") 切换", /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.className = "show in-panel";/.test(code) && code.includes('t.className = el("dy-rf-panel") ? "notice show in-panel" : "notice show";') && code.includes('t.className = el("dy-rf-panel") ? mode + " show in-panel" : mode + " show";') && /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.style\.left = "";/.test(code));
 
-  (function () {
-    var media = { paused: false, muted: false, volume: 1, removedAutoplay: false, bound: false,
-      pause: function () { this.paused = true; },
-      removeAttribute: function (k) { if (k === "autoplay") this.removedAutoplay = true; },
-      addEventListener: function (t) { if (t === "play") this.bound = true; } };
-    var fakeCard = { querySelectorAll: function (sel) { return sel === "video,audio" ? [media] : []; } };
-    var hit = API.feedDomSilence(fakeCard);
-    ok("DOM 守卫隐藏直播/AI 卡片时同时静音并阻止再次自动播放", hit && media.paused && media.muted && media.volume === 0 && media.removedAutoplay && media.bound);
-  })();
 
 }

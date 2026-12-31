@@ -136,6 +136,12 @@ node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存
 
 ## 版本
 
+**2.12.0**（移除首屏 DOM 守卫，回归纯接口层正常过滤）：
+- 删除 v2.11.2/2.11.3 的首屏 DOM 守卫与 `visibility:hidden` 空位方案（会造成隐藏却出声、空白卡位）
+- 过滤只走网络响应层，正常移除命中视频；扩展 `classify` 白名单（`/web/tab/feed`、`/challenge/aweme`、`/hot/search/video/list`）与 `getListRef` 兜底，保留 v2.11.2 判定引擎 P0 修正
+- 已知限制：首屏 SSR（`__pace_f`/`RENDER_DATA`）不经 XHR/fetch，接口层无法过滤首屏首条；滚动翻页后的接口响应均正常过滤
+- 自测 278 项、hook 测试 15 项全过
+
 **2.11.3**（修复隐藏直播/AI 卡片仍有声音）：
 - DOM 守卫隐藏卡片时同时 `pause + muted + volume=0 + 移除 autoplay`，监听 `play` 立即再暂停静音；补扫时对已标记卡片持续静音
 - 自测 286 项、hook 测试 15 项全过
