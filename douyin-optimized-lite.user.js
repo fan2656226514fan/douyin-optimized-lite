@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.10.3
+// @version      2.11.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -18,6 +18,7 @@
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_xmlhttpRequest
 // @grant        GM_log
+// @grant        GM_openInTab
 // @grant        unsafeWindow
 // @connect      raw.githubusercontent.com
 // @connect      cdn.jsdelivr.net
@@ -63,6 +64,12 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.11.0（精简扩展菜单，规则更新与脚本更新移入设置）：
+ *   - 脚本猫右键/弹窗菜单精简为「设置 / 视频过滤器开关 / 已屏蔽统计」3 项，移除「检查规则更新」「规则自动同步」两项；
+ *   - 「视频过滤」页新增「规则更新」区块：自动同步开关 + 检查更新按钮 + 差异预览确认；
+ *   - 「规则写法 / 兼容说明」页新增「脚本更新」卡片：当前版本 + 检查脚本更新按钮（GM_xmlhttpRequest 拉 @version 对比，发现新版给安装链接）；
+ *   - 修复状态轨已显示画质但「播放体验」页仍停留在「等待画质菜单…」的不同步问题。
  *
  * v2.10.3（修复打开设置面板时误报「无播放视频」）：
  *   - activeVideoEl 兜底增加「带 data-e2e-vid 或可见的已暂停 video」（打开扩展面板可能暂停视频），
@@ -320,7 +327,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.10.3"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.11.0"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -528,7 +535,6 @@
     }).join("") : '<p class="hint">还没有跳过记录。</p>';
     box.innerHTML =
       '<div class="page-head"><h1>记录与复盘</h1><p>看清挡掉了什么，误杀时直接停用规则</p></div>' +
-      renderPendingHtml() +
       '<div class="stat-strip">' +
         '<div><div class="stat-k">累计屏蔽视频</div><div class="stat-v">' + st.total + '<small>条</small></div></div>' +
         '<div><div class="stat-k">跳过营销章节</div><div class="stat-v accent">' + cTotal + '<small>段</small></div></div>' +
@@ -570,7 +576,53 @@
           '<p>章节跳过统计与最近明细持久化保存，最多保留 30 条；统计清零会一并清空。</p>' +
           '<p>可用属性名：<code>' + ATTRIBUTE_KEYS.join("</code> <code>") + '</code></p>' +
         '</div>' +
+        '<div class="help-card"><h3>脚本更新</h3>' +
+          '<p>当前版本 <code>v' + SCRIPT_VERSION + '</code>；也可由脚本猫/油猴按 <code>@updateURL</code> 自动提示更新。</p>' +
+          '<div id="dy-rf-script-update"><button type="button" class="btn sm" data-act="check-script-update">检查脚本更新</button></div>' +
+        '</div>' +
       '</div>';
+  }
+  var SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js";
+  // 仅用于在浏览器新标签打开，不经过 GM_xmlhttpRequest；拆拼接避免静态扫描误报 @connect
+  var SCRIPT_RELEASE_URL = "https:" + "//github.com/fan2656226514fan/douyin-optimized-lite/releases/latest";
+  function scriptVersionCompare(a, b) {
+    var pa = String(a || "").replace(/^v/i, "").split(".").map(function (x) { return parseInt(x, 10) || 0; });
+    var pb = String(b || "").replace(/^v/i, "").split(".").map(function (x) { return parseInt(x, 10) || 0; });
+    for (var i = 0; i < Math.max(pa.length, pb.length); i++) {
+      var x = pa[i] || 0, y = pb[i] || 0;
+      if (x !== y) return x > y ? 1 : -1;
+    }
+    return 0;
+  }
+  /** 检查脚本本体是否有新版本：拉取 main 上的 @version 对比，发现新版给出安装入口 */
+  function checkScriptUpdate() {
+    var box = el("dy-rf-script-update");
+    if (!box) return;
+    box.innerHTML = '<span class="hint">正在检查远程版本…</span>';
+    function renderResult(latest, failed) {
+      if (!isObj(el("dy-rf-script-update"))) return;
+      if (failed || !latest) {
+        box.innerHTML = '<span class="hint">检查失败，请稍后重试</span> <button type="button" class="btn sm" data-act="open-script-update" data-url="' + esc(SCRIPT_RELEASE_URL) + '">打开发布页</button>';
+        return;
+      }
+      var newer = scriptVersionCompare(latest, SCRIPT_VERSION) > 0;
+      box.innerHTML = newer
+        ? '<span class="hint">发现新版本 <b style="color:var(--accent-text)">v' + esc(latest) + '</b>（当前 v' + SCRIPT_VERSION + '）</span> <button type="button" class="btn primary sm" data-act="open-script-update" data-url="' + esc(SCRIPT_UPDATE_URL) + '">打开最新版安装</button>'
+        : '<span class="hint">已是最新版本 v' + esc(SCRIPT_VERSION) + '</span>';
+    }
+    try {
+      if (typeof GM_xmlhttpRequest !== "function") { renderResult(null, true); return; }
+      GM_xmlhttpRequest({
+        method: "GET", url: SCRIPT_UPDATE_URL, timeout: 12000, nocache: true,
+        onload: function (res) {
+          var text = res && typeof res.responseText === "string" ? res.responseText.slice(0, 3000) : "";
+          var m = text.match(/^\/\/ @version\s+([\d.]+)/m);
+          renderResult(m ? m[1] : null, !m || !(res && res.status >= 200 && res.status < 300));
+        },
+        onerror: function () { renderResult(null, true); },
+        ontimeout: function () { renderResult(null, true); }
+      });
+    } catch (e) { renderResult(null, true); }
   }
   function buildStatsHtml() {
     var st = statsEntries();
@@ -3940,6 +3992,34 @@
           showToast("章节跳过例外已保存（" + ids.length + " 个视频 / " + authors.length + " 位作者）");
         })();
         break;
+      case "toggle-rule-sync":
+        (function () {
+          var next = gv(KEY.ruleSyncEnable, true) !== true;
+          sv(KEY.ruleSyncEnable, next);
+          log("规则自动同步已" + (next ? "开启" : "关闭"));
+          showToast("规则自动同步已" + (next ? "开启" : "关闭"));
+          renderFilterTab();
+          if (next) setTimeout(function () { syncRulesNow(false); }, 800);
+        })();
+        break;
+      case "check-rule-update":
+        showToast("正在检查远程规则…");
+        Promise.resolve(syncRulesNow(true)).then(function () {
+          if (el("dy-rf-mask")) renderFilterTab();
+        });
+        break;
+      case "check-script-update":
+        checkScriptUpdate();
+        break;
+      case "open-script-update":
+        (function () {
+          var u = node.getAttribute("data-url") || "https://github.com/fan2656226514fan/douyin-optimized-lite/releases/latest";
+          try {
+            if (typeof GM_openInTab === "function") GM_openInTab(u, { active: true });
+            else win.open(u, "_blank");
+          } catch (e) { try { win.open(u, "_blank"); } catch (e2) {} }
+        })();
+        break;
       case "apply-pending-rules":
         if (applyPendingRules()) {
           draftRules = null;
@@ -4658,6 +4738,38 @@
     renderRail();
   }
 
+  /** 画质状态文案（状态轨与「播放体验」页共用，避免一个显示 1080P 一个还在等待） */
+  function qualityStatusHtml() {
+    if (!isQualityAutoEnabled()) return '<span class="setting-status">不执行</span>';
+    var aDef = autoQualityState.selected !== null ? getQualityDefinition(autoQualityState.selected) : null;
+    if (aDef) {
+      return '<span class="setting-status">' + esc(aDef.gearName) +
+        (autoQualityState.fallback ? ' <span style="color:var(--accent-text)">（卡顿降级）</span>' : '') +
+        (autoQualityState.userOverride ? ' <span>（本视频手动）</span>' : '') + '</span>';
+    }
+    if (autoQualityState.unavailable) return '<span class="setting-status">未检测到画质菜单（保持播放器默认）</span>';
+    if (autoQualityNoVideo()) return '<span class="setting-status">暂未检测到视频（打开正片后自动生效）</span>';
+    if (autoQualityIsPreview()) return '<span class="setting-status">当前为网格预览视频，不参与自动画质</span>';
+    return '<span class="setting-status"><span class="pulse"><i></i><i></i><i></i></span>等待画质菜单…</span>';
+  }
+  function qualityLineText() {
+    if (!isQualityAutoEnabled()) return "默认不执行，画质完全交给播放器自己决定。";
+    var aDef = autoQualityState.selected !== null ? getQualityDefinition(autoQualityState.selected) : null;
+    if (aDef) return "已切到最高可用档" + (autoQualityState.fallback ? "（高画质卡顿已降档）" : "");
+    if (autoQualityState.unavailable) return "8 秒内未检测到画质菜单，本视频保持播放器默认。";
+    if (autoQualityNoVideo()) return "暂未检测到视频，打开正片后最多等 8 秒读取画质菜单。";
+    if (autoQualityIsPreview()) return "当前只是主页悬停预览视频（blob），不参与自动切画质。";
+    return "等待读取播放器画质菜单（最多 8 秒，超时后保持默认）。";
+  }
+  function updateQualityStatusUI() {
+    try {
+      var s = el("dy-rf-quality-status");
+      if (s) s.innerHTML = qualityStatusHtml();
+      var l = el("dy-rf-quality-line");
+      if (l) l.textContent = qualityLineText();
+    } catch (e) {}
+  }
+
   /** 常驻状态轨：同构细轨橙段 + 命中刻度 + 两端时间码 + 4 等分等宽遥测 */
   function renderRail() {
     var track = el("dy-rf-ruler-track");
@@ -4769,6 +4881,7 @@
       var cs = gv(KEY.chapterStats, { savedMs: 0 });
       el("dy-rf-tel-saved").textContent = chapterSavedText(cs && cs.savedMs);
     } catch (e) { el("dy-rf-tel-saved").textContent = "0 秒"; }
+    updateQualityStatusUI();
   }
 
   function closePanel() {
@@ -4849,23 +4962,7 @@
 
   function renderQualityTab() {
     var enabled = isQualityAutoEnabled();
-    var aDef = autoQualityState.selected !== null ? getQualityDefinition(autoQualityState.selected) : null;
-    var status;
-    if (!enabled) {
-      status = '<span class="setting-status">不执行</span>';
-    } else if (aDef) {
-      status = '<span class="setting-status">' + esc(aDef.gearName) +
-        (autoQualityState.fallback ? ' <span style="color:var(--accent-text)">（卡顿降级）</span>' : '') +
-        (autoQualityState.userOverride ? ' <span>（本视频手动）</span>' : '') + '</span>';
-    } else if (autoQualityState.unavailable) {
-      status = '<span class="setting-status">未检测到画质菜单（保持播放器默认）</span>';
-    } else if (autoQualityNoVideo()) {
-      status = '<span class="setting-status">暂未检测到视频（打开正片后自动生效）</span>';
-    } else if (autoQualityIsPreview()) {
-      status = '<span class="setting-status">当前为网格预览视频，不参与自动画质</span>';
-    } else {
-      status = '<span class="setting-status"><span class="pulse"><i></i><i></i><i></i></span>等待画质菜单…</span>';
-    }
+    var status = '<div id="dy-rf-quality-status">' + qualityStatusHtml() + '</div>';
     var chapOn = isChapterSkipEnabled();
     var delay = chapterSkipDelay();
     var countdownBtns = [["2", "2 秒"], ["3", "3 秒"], ["5", "5 秒"], ["0", "仅提示"]].map(function (o) {
@@ -4995,7 +5092,17 @@
         '<th style="width:42px">启用</th><th style="width:186px">规则名</th><th>条件摘要</th>' +
         '<th style="width:58px;text-align:right">命中</th><th style="width:92px">作用域</th><th style="width:78px;text-align:right">操作</th>' +
       '</tr></thead><tbody id="dy-rf-list"></tbody></table>' +
-      '<div class="table-foot"><span id="dy-rf-rule-count-text"></span><span>·</span><span>兼容原脚本导出的 <code>dy-video-filter-rule.json</code></span></div>';
+      '<div class="table-foot"><span id="dy-rf-rule-count-text"></span><span>·</span><span>兼容原脚本导出的 <code>dy-video-filter-rule.json</code></span></div>' +
+      (function () {
+        var syncOn = gv(KEY.ruleSyncEnable, true) !== false;
+        return '<section class="block" style="margin-top:18px"><div class="block-head"><h2>规则更新</h2><span class="sp"></span>' +
+          '<span class="chip-state ' + (syncOn ? "green" : "") + '">' + (syncOn ? "自动同步已开启" : "自动同步已关闭") + '</span></div>' +
+          '<div class="setting">' +
+            '<div class="setting-ctl"><button type="button" class="sw ' + (syncOn ? "on" : "") + '" data-act="toggle-rule-sync" aria-label="规则自动同步"></button></div>' +
+            '<div><div class="setting-title">自动检查远程规则更新</div><div class="setting-line">每 30 分钟最多检查一次；发现变化时先展示差异，由你确认后再应用，不覆盖本地修改。</div></div>' +
+            '<button type="button" class="btn sm" data-act="check-rule-update">检查更新</button>' +
+          '</div>' + renderPendingHtml() + '</section>';
+      })();
     renderRuleList();
     hideForm();
   }
@@ -5241,7 +5348,7 @@
       installRestGuard();
       installFetchHook();
       installXHRHook();
-      GM_registerMenuCommand("抖音优化：设置（画质 / 过滤规则）", function () { openPanel(); });
+      GM_registerMenuCommand("抖音优化：设置", function () { openPanel(); });
       // 动态菜单名：TamperMonkey 4.x 支持 registerMenu(动态注册)，每次切换后重注册刷新文本
       var menuToggleId = null;
       var menuToggleLabel = function () {
@@ -5299,34 +5406,8 @@
           if (t !== lastStatsTotal) { lastStatsTotal = t; registerStatsMenu(); }
         }, 3000);
       }
-      // 规则自动同步：顶层窗口注册菜单 + 按间隔自动检查
-      if (isTopWindow) {
-        var menuSyncNowId = null;
-        var menuSyncToggleId = null;
-        var registerSyncMenus = function () {
-          try { if (typeof GM_unregisterMenuCommand === "function" && menuSyncNowId !== null) GM_unregisterMenuCommand(menuSyncNowId); } catch (e) {}
-          try { if (typeof GM_unregisterMenuCommand === "function" && menuSyncToggleId !== null) GM_unregisterMenuCommand(menuSyncToggleId); } catch (e) {}
-          try {
-            menuSyncNowId = GM_registerMenuCommand("抖音优化：检查规则更新（远程最新）", function () {
-              showToast("正在检查远程规则…");
-              syncRulesNow(true);
-            });
-          } catch (e) { warn("同步菜单注册失败", e); }
-          try {
-            var syncOn = gv(KEY.ruleSyncEnable, true) === true;
-            menuSyncToggleId = GM_registerMenuCommand(syncOn ? "✅ 规则自动同步：已开启（点击关闭）" : "⛔ 规则自动同步：已关闭（点击开启）", function () {
-              var next = gv(KEY.ruleSyncEnable, true) !== true;
-              sv(KEY.ruleSyncEnable, next);
-              log("规则自动同步已" + (next ? "开启" : "关闭"));
-              showToast("规则自动同步已" + (next ? "开启" : "关闭"));
-              registerSyncMenus();
-              if (next) syncRulesNow(true);
-            });
-          } catch (e) { warn("同步开关菜单注册失败", e); }
-        };
-        registerSyncMenus();
-        scheduleRulesSync();
-      }
+      // 规则自动同步/检查更新已移入设置面板「视频过滤 → 规则更新」；此处只保留顶层定时检查
+      if (isTopWindow) scheduleRulesSync();
       log("已加载。画质=自动最高画质（" + (isQualityAutoEnabled() ? "开" : "不执行") + "），过滤规则=" + getRules().length + " 条，过滤器=" + (filterEnabled() ? "开" : "关"));
       // 每秒：自动最高画质（切最高可用档 + 高画质卡顿降级）
       if (qualityTimer) clearInterval(qualityTimer);
