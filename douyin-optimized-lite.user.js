@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.4.8
+// @version      2.6.0
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,25 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.6.0（进入营销章节改为倒计时提示，避免误跳）：
+ *   - 不再一到营销章节就立刻 seek：先在视频右下角显示「检测到营销章节（3s 后自动跳过）[立即跳过][×]」，
+ *     期间可提前跳过或点 × 取消本次；倒计时结束且无其它动作才自动跳过，跳过后显示
+ *     「已跳过营销章节 [撤销跳过][×]」，撤销后该章节转为「检测到营销章节 [跳过][×]」纯手动模式；
+ *     点 × 关闭只取消本次提示/倒计时，手动模式需点撤销才切换。
+ *
+ * v2.5.1（提示框增加关闭按钮）：
+ *   - 「已跳过营销章节 [撤销跳过]」和「检测到营销章节 [跳过]」两种提示框右侧都加「×」关闭按钮；
+ *     关闭只收起提示、不触发撤销或跳过，且手动提示关闭后本次停留不再反复弹出（离开再进入章节可重新提示）。
+ *
+ * v2.5.0（撤销后改为仅提示、手动跳过）：
+ *   - 用户点「撤销跳过」后回到跳过前位置，并把该「视频:章节」切到手动模式：之后再次进入该章节
+ *     不再自动跳，只在视频右下角提示「检测到营销章节 [跳过]」，由用户验证后手动点「跳过」；
+ *     手动模式持续生效，直到在设置面板关闭再开启「跳过营销章节」开关才恢复自动跳过。
+ *
+ * v2.4.9（跳过提示固定在视频区域右下角）：
+ *   - 无论窗口/全屏，提示框按当前视频（全屏取全屏元素）的 getBoundingClientRect 动态定位到右下角，
+ *     并严格限定在视频区域内；自动避开底部控制条约 72px，显示期间每 300ms 跟随视频区域变化。
  *
  * v2.4.8（在视频进度条标出广告时间段）：
  *   - 找到当前播放器的 .xgplayer-progress 轨道，按 aweme 章节数据的营销区间注入橙色小段（百分比定位，
@@ -240,7 +259,7 @@
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.4.8"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.6.0"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2047,9 +2066,12 @@
   var chapterRecordsVersion = 0;
   var chapterAttachedVideos = typeof WeakSet === "function" ? new WeakSet() : null;
   var chapterSkipTimes = typeof WeakMap === "function" ? new WeakMap() : null;
-  var chapterUndoneKeys = {}; // 用户点「撤销跳过」后，该视频+章节在 60s 内不再自动重跳
   var chapterToastTimer = null;
-  var chapterUndoAction = null;
+  var chapterToastPosTimer = null;
+  var chapterToastAction = null;
+  var chapterToastVideo = null;
+  var chapterManualKeys = {}; // 用户撤销后该「视频:章节」改为仅提示、不自动跳
+  var chapterPromptShown = typeof WeakMap === "function" ? new WeakMap() : null;
   var chapterBarCache = typeof WeakMap === "function" ? new WeakMap() : null;
   var chapterVideoCache = typeof WeakMap === "function" ? new WeakMap() : null;
   var chapterAttachedFallback = [];
@@ -2319,10 +2341,12 @@
   }
 
   var CHAPTER_TOAST_CSS =
-    "#dy-rf-chapter-toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:14px;background:#1f2329;color:#fff;padding:10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:auto;opacity:0;transition:opacity .18s}" +
-    "\n#dy-rf-chapter-toast.show{opacity:1}" +
+    "#dy-rf-chapter-toast{position:fixed;right:16px;bottom:80px;z-index:2147483647;display:flex;align-items:center;gap:14px;background:#1f2329;color:#fff;padding:10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none;opacity:0;transition:opacity .18s}" +
+    "\n#dy-rf-chapter-toast.show{opacity:1;pointer-events:auto}" +
     "\n#dy-rf-chapter-toast button.undo{border:1px solid #4da3ff;background:rgba(77,163,255,.15);color:#6db7ff;cursor:pointer;font:inherit;padding:5px 12px;border-radius:5px;font-weight:600}" +
-    "\n#dy-rf-chapter-toast button.undo:hover{background:rgba(77,163,255,.28);color:#a8d6ff}";
+    "\n#dy-rf-chapter-toast button.undo:hover{background:rgba(77,163,255,.28);color:#a8d6ff}" +
+    "\n#dy-rf-chapter-toast button.close{border:0;background:transparent;color:#86909c;cursor:pointer;font:inherit;font-size:17px;line-height:1;padding:2px 4px;margin-left:2px}" +
+    "\n#dy-rf-chapter-toast button.close:hover{color:#fff}";
   function ensureChapterToastStyle() {
     if (el("dy-rf-chapter-toast-style")) return;
     try {
@@ -2334,23 +2358,113 @@
   }
   function hideChapterToast() {
     if (chapterToastTimer) { clearTimeout(chapterToastTimer); chapterToastTimer = null; }
-    chapterUndoAction = null;
+    if (chapterToastPosTimer) { clearInterval(chapterToastPosTimer); chapterToastPosTimer = null; }
+    if (chapterCountdownTimer) { clearTimeout(chapterCountdownTimer); chapterCountdownTimer = null; }
+    chapterFinishCountdownAction = null;
+    chapterToastMode = "";
+    chapterToastAction = null;
+    chapterToastVideo = null;
     try { var t = el("dy-rf-chapter-toast"); if (t) t.className = ""; } catch (e) {}
   }
-  /** 显示带「撤销跳过」按钮的提示；撤销后回到跳过前位置且 60s 内不再重跳该章节 */
-  function showChapterSkipToast(v, key, prevTime) {
+  /** 视频区域矩形（全屏取全屏元素，普通取 video 元素本身） */
+  function chapterToastAnchorRect(v) {
     try {
-      chapterUndoAction = function () {
-        try {
-          chapterUndoneKeys[key] = Date.now();
-          if (v && isFinite(prevTime)) v.currentTime = prevTime;
-          log("营销章节：已撤销跳过 " + key + "，回到 " + prevTime.toFixed(1) + "s");
-          showToast("已撤销跳过");
-        } catch (e) { warn("撤销跳过失败", e); }
+      var fs = doc.fullscreenElement || doc.webkitFullscreenElement;
+      if (fs && fs.getBoundingClientRect) {
+        var fr = fs.getBoundingClientRect();
+        if (fr && fr.width > 0 && fr.height > 0) return fr;
+      }
+      var tv = v || activeVideoEl();
+      if (tv && tv.getBoundingClientRect) {
+        var vr = tv.getBoundingClientRect();
+        if (vr && vr.width > 0 && vr.height > 0) return vr;
+      }
+    } catch (e) {}
+    return null;
+  }
+  /** 计算视频右下角坐标并严格限制在视频区域内；避开底部控制条/进度条（约 72px） */
+  function chapterToastCoords(r, tw, th) {
+    var margin = 12;
+    var bottomPad = r.height >= 240 ? 72 : margin;
+    var maxLeft = Math.max(r.left + margin, r.right - tw - margin);
+    var maxTop = Math.max(r.top + margin, r.bottom - th - margin);
+    var left = Math.min(maxLeft, Math.max(r.left + margin, r.right - tw - margin));
+    var top = Math.min(maxTop, Math.max(r.top + margin, r.bottom - th - bottomPad));
+    return { left: left, top: top };
+  }
+  function positionChapterToast() {
+    try {
+      var t = el("dy-rf-chapter-toast");
+      if (!t || t.className.indexOf("show") === -1) return;
+      var r = chapterToastAnchorRect(chapterToastVideo || activeVideoEl());
+      if (!r) return;
+      var tr = t.getBoundingClientRect();
+      var tw = tr.width || t.offsetWidth || 220;
+      var th = tr.height || t.offsetHeight || 40;
+      var pos = chapterToastCoords(r, tw, th);
+      t.style.left = Math.round(pos.left) + "px";
+      t.style.top = Math.round(pos.top) + "px";
+      t.style.right = "auto";
+      t.style.bottom = "auto";
+    } catch (e) {}
+  }
+  var CHAPTER_SKIP_DELAY = 3; // 秒：进入营销章节先提示并倒计时，无操作才自动跳过（可避免误跳）
+  var chapterCountdownTimer = null;
+  var chapterFinishCountdownAction = null;
+  var chapterToastMode = "";
+
+  /** 真正把播放位置跳到章节结尾；fromManual=true 表示用户在手动模式里自己点的「跳过」 */
+  function chapterDoSkip(v, key, cur, target, fromManual) {
+    try {
+      if (chapterSkipTimes) { try { chapterSkipTimes.set(v, { key: key, at: Date.now() }); } catch (e) {} }
+      v.currentTime = target;
+      log("营销章节：已跳过 " + key + "（" + cur.toFixed(1) + "s → " + target.toFixed(1) + "s，" + (fromManual ? "手动" : "倒计时自动") + "）");
+      if (fromManual) {
         hideChapterToast();
-      };
+        showToast("已跳过营销章节");
+      } else {
+        showChapterSkipToast(v, key, cur, "skipped", target, null);
+      }
+    } catch (e) { warn("营销章节：跳转失败", e); }
+  }
+
+  /**
+   * 三种提示（都在视频区域右下角，带「×」关闭按钮）：
+   * - countdown：进入营销章节先提示并 3 秒倒计时，「立即跳过」可提前跳；倒计时结束无操作自动跳；
+   * - manual：用户此前撤销过该章节，只提示「检测到营销章节 [跳过]」，不再倒计时/自动跳；
+   * - skipped：倒计时结束或立即跳过后，显示「已跳过营销章节 [撤销跳过]」，撤销后转为 manual 模式。
+   */
+  function showChapterSkipToast(v, key, prevTime, mode, target, range) {
+    try {
+      hideChapterToast();
+      chapterToastVideo = v;
+      chapterToastMode = mode;
+      var countdownAction = null;
+      if (mode === "countdown") {
+        countdownAction = function (auto) {
+          if (chapterToastAction !== countdownAction) return;
+          chapterDoSkip(v, key, prevTime, target, false);
+        };
+        chapterToastAction = countdownAction;
+        chapterFinishCountdownAction = function () { if (chapterToastAction === countdownAction) countdownAction(true); };
+      } else if (mode === "manual") {
+        chapterToastAction = function () {
+          if (chapterPromptShown) { try { chapterPromptShown.delete(v); } catch (e) {} }
+          chapterDoSkip(v, key, prevTime, target, true);
+        };
+      } else {
+        chapterToastAction = function () {
+          try {
+            chapterManualKeys[key] = 1;
+            if (chapterPromptShown) { try { chapterPromptShown.delete(v); } catch (e) {} }
+            if (v && isFinite(prevTime)) v.currentTime = prevTime;
+            log("营销章节：已撤销跳过 " + key + "，回到 " + prevTime.toFixed(1) + "s（之后仅提示不自动跳）");
+            showToast("已撤销跳过：之后仅提示");
+          } catch (e) { warn("撤销跳过失败", e); }
+          hideChapterToast();
+        };
+      }
       ensureChapterToastStyle();
-      // 避免和普通 toast 重叠
       try { var gt = el("dy-rf-toast"); if (gt) gt.className = ""; } catch (e) {}
       var t = el("dy-rf-chapter-toast");
       if (!t) {
@@ -2360,20 +2474,54 @@
       }
       t.textContent = "";
       var span = doc.createElement("span");
-      span.textContent = "已跳过营销章节";
+      span.textContent = mode === "countdown" ? "检测到营销章节（" + CHAPTER_SKIP_DELAY + "s 后自动跳过）"
+        : mode === "manual" ? "检测到营销章节" : "已跳过营销章节";
       t.appendChild(span);
       var btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "undo";
-      btn.textContent = "撤销跳过";
+      btn.textContent = mode === "countdown" ? "立即跳过" : mode === "manual" ? "跳过" : "撤销跳过";
       btn.addEventListener("click", function (e) {
         try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
-        if (chapterUndoAction) chapterUndoAction();
+        if (chapterToastAction) chapterToastAction();
       }, false);
       t.appendChild(btn);
+      var closeBtn = doc.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "close";
+      closeBtn.textContent = "×";
+      closeBtn.title = "关闭提示";
+      closeBtn.setAttribute("aria-label", "关闭提示");
+      closeBtn.addEventListener("click", function (e) {
+        try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
+        // 关闭只收起本次提示、取消倒计时；手动提示本次停留不再反复弹出（离开区间后可再提示）
+        if (mode !== "skipped" && chapterPromptShown) { try { chapterPromptShown.set(v, key); } catch (e2) {} }
+        hideChapterToast();
+      }, false);
+      t.appendChild(closeBtn);
       t.className = "show";
+      positionChapterToast();
+      if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
+      chapterToastPosTimer = setInterval(positionChapterToast, 300);
       if (chapterToastTimer) clearTimeout(chapterToastTimer);
-      chapterToastTimer = setTimeout(hideChapterToast, 5000);
+      chapterToastTimer = setTimeout(hideChapterToast, mode === "skipped" ? 5000 : Math.max(6000, CHAPTER_SKIP_DELAY * 1000 + 2000));
+      if (mode === "countdown" && countdownAction) {
+        var tick = function (left) {
+          if (chapterToastAction !== countdownAction) return;
+          try {
+            var cv = chapterNum(v.currentTime);
+            var rend = range && range.end ? range.end : (v.duration || 0) * 1000;
+            if (cv === null || cv * 1000 < range.start - 120 || (rend > range.start && cv * 1000 >= rend - 80)) {
+              hideChapterToast();
+              return;
+            }
+          } catch (e) {}
+          if (left <= 0) { countdownAction(true); return; }
+          span.textContent = "检测到营销章节（" + left + "s 后自动跳过）";
+          chapterCountdownTimer = setTimeout(function () { tick(left - 1); }, 1000);
+        };
+        tick(CHAPTER_SKIP_DELAY);
+      }
     } catch (e) {
       try { showToast("已跳过营销章节"); } catch (e2) {}
     }
@@ -2387,6 +2535,7 @@
       var cur = chapterNum(v.currentTime);
       if (cur === null) return;
       var curMs = cur * 1000;
+      var matched = false;
       for (var i = 0; i < rec.ranges.length; i++) {
         var r = rec.ranges[i];
         var end = r.end;
@@ -2397,21 +2546,25 @@
         }
         if (end === null || !(end > r.start)) continue;
         if (curMs < r.start - 120 || curMs >= end - 80) continue;
+        matched = true;
         var key = rec.id + ":" + r.index;
-        if (chapterUndoneKeys[key] && Date.now() - chapterUndoneKeys[key] < 60000) continue;
-        var last = chapterSkipTimes ? chapterSkipTimes.get(v) : null;
-        if (last && last.key === key && Date.now() - last.at < 1500) return;
         var endSec = end / 1000;
         var vDur = chapterNum(v.duration);
         var maxSec = vDur !== null && vDur > 0 ? Math.max(0, vDur - 0.01) : Infinity;
         var target = Math.min(endSec + 0.08, maxSec);
         if (!isFinite(target) || target <= cur + 0.005) return;
-        if (chapterSkipTimes) { try { chapterSkipTimes.set(v, { key: key, at: Date.now() }); } catch (e) {} }
-        try { v.currentTime = target; } catch (e) { warn("营销章节：跳转失败", e); return; }
-        log("营销章节：已跳过 " + key + "（" + (curMs / 1000).toFixed(1) + "s → " + target.toFixed(1) + "s）");
-        showChapterSkipToast(v, key, cur);
+        if (chapterPromptShown && chapterPromptShown.get(v) === key) return;
+        if (chapterPromptShown) { try { chapterPromptShown.set(v, key); } catch (e) {} }
+        if (chapterManualKeys[key]) {
+          log("营销章节：检测到营销章节（手动模式，仅提示）" + key);
+          showChapterSkipToast(v, key, cur, "manual", target, { start: r.start, end: end });
+        } else {
+          log("营销章节：检测到营销章节（" + CHAPTER_SKIP_DELAY + "s 后自动跳过）" + key);
+          showChapterSkipToast(v, key, cur, "countdown", target, { start: r.start, end: end });
+        }
         return;
       }
+      if (!matched && chapterPromptShown) { try { chapterPromptShown.delete(v); } catch (e) {} }
     } catch (e) {}
   }
 
@@ -2461,7 +2614,7 @@
       if (!prog) return;
       var rec = isChapterSkipEnabled() ? chapterResolveRecord(v) : null;
       var vDur = chapterNum(v.duration);
-      var sig = rec ? rec.sig + "|" + vDur + "|" + (chapterUndoneKeys ? Object.keys(chapterUndoneKeys).length : 0) : "off";
+      var sig = rec ? rec.sig + "|" + vDur + "|" + Object.keys(chapterManualKeys).length : "off";
       if (chapterBarCache) {
         var cached = chapterBarCache.get(prog);
         if (cached && cached.sig === sig) return;
@@ -2933,7 +3086,10 @@
         sv(KEY.chapterSkip, !isChapterSkipEnabled());
         renderQualityTab();
         showToast(isChapterSkipEnabled() ? "自动跳过营销章节：已开启" : "自动跳过营销章节：已关闭");
-        if (isChapterSkipEnabled()) { try { chapterTick(); } catch (e) {} }
+        if (isChapterSkipEnabled()) {
+          chapterManualKeys = {}; // 重新开启开关时恢复自动跳过
+          try { chapterTick(); } catch (e) {}
+        }
         break;
       case "f-enable":
         draftFilterEnable = !draftFilterEnable;
@@ -4022,8 +4178,13 @@
       collectChaptersFromText: collectChaptersFromText,
       chapterExtractFromNode: chapterExtractFromNode,
       chapterCheckVideo: chapterCheckVideo,
-      chapterUndoLastSkip: function () { if (chapterUndoAction) chapterUndoAction(); },
+      chapterUndoLastSkip: function () { if (chapterToastMode === "skipped" && chapterToastAction) chapterToastAction(); },
+      chapterFinishCountdown: function () { if (chapterFinishCountdownAction) chapterFinishCountdownAction(); },
+      chapterSkipDelay: CHAPTER_SKIP_DELAY,
+      hasChapterToastAction: function () { return typeof chapterToastAction === "function"; },
+      chapterConfirmToast: function () { if (chapterToastAction) chapterToastAction(); },
       chapterComputeSegments: chapterComputeSegments,
+      chapterToastCoords: chapterToastCoords,
       chapterRecords: chapterRecords,
       isChapterSkipEnabled: isChapterSkipEnabled,
       RULES_SYNC_URLS: RULES_SYNC_URLS,
