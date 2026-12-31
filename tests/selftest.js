@@ -16,7 +16,17 @@ const doc = {
   body: { appendChild() {}, removeChild() {} },
   addEventListener() {},
   getElementById() { return null; },
-  createElement() { return { style: {}, addEventListener() {}, click() {}, appendChild() {} }; }
+  createElement() {
+    return {
+      style: {},
+      children: [],
+      addEventListener() {},
+      click() {},
+      setAttribute(k, v) { this.attrs = this.attrs || {}; this.attrs[k] = v; },
+      appendChild(c) { this.children.push(c); return c; },
+      removeChild() {}
+    };
+  }
 };
 
 const win = {
@@ -461,12 +471,12 @@ async function runV2Tests() {
   const fv2 = makeChapterVideo("9001"); fv2.currentTime = 10;
   API.chapterCheckVideo(fv2);
   ok("非营销章节不跳转", fv2.currentTime === 10);
-  API.collectChaptersFromData({ aweme_list: [{ aweme_id: "9002", duration: 60000, chapter_list: [{ timestamp: 0 }, { timestamp: 20000 }], chapter_data: { ad_chapter_index_list: [1] } }] });
+  API.collectChaptersFromData({ aweme_list: [{ aweme_id: "9002", duration: 60000, chapter_list: [{ timestamp: 0 }, { desc: "广告时间", timestamp: 20000 }], chapter_data: { ad_chapter_index_list: [1] } }] });
   ok("chapter_data 对象形式也支持且末章 end=null", !!API.chapterRecords["9002"] && API.chapterRecords["9002"].ranges[0].end === null);
   const fv3 = makeChapterVideo("9002"); fv3.currentTime = 25;
   API.chapterCheckVideo(fv3);
   API.chapterFinishCountdown();
-  ok("末章营销章节倒计时后跳到视频结尾前（触发结束）", fv3.currentTime > 59 && fv3.currentTime <= 60, fv3.currentTime);
+  ok("末章营销章节倒计时后收缩 1.2s 跳到结尾前（防跳多）", Math.abs(fv3.currentTime - 58.88) < 0.01, fv3.currentTime);
   store["dy-refactor-chapter-skip"] = false;
   API.collectChaptersFromData({ aweme_list: [{ aweme_id: "9003", chapter_list: [{ timestamp: 0 }], chapter_data: { ad_chapter_index_list: [0] } }] });
   ok("关闭开关后不采集章节", !API.chapterRecords["9003"] && API.isChapterSkipEnabled() === false);
@@ -540,6 +550,92 @@ async function runV2Tests() {
   API.chapterCheckVideo(fvIgnored);
   ok("例外视频不提示也不跳过", fvIgnored.currentTime === 20.5 && !API.hasChapterToastAction());
   delete store["dy-refactor-chapter-ignore-ids"];
+
+  // v2.8.0：P0 分层置信 + 区间硬化（依据 apk-analysis/ad-detection-research.md 2.3 / 5 P0）
+  console.log("\n== v2.8.0 分层置信与区间硬化 ==");
+  function mkChapNode(id, extra) {
+    return Object.assign({
+      aweme_id: id, duration: 60000,
+      chapter_list: [
+        { desc: "开场", timestamp: 0 },
+        { desc: "正片", timestamp: 5000 },
+        { desc: "推广段", timestamp: 20000 },
+        { desc: "收尾", timestamp: 35000 }
+      ],
+      chapter_data: { ad_chapter_index_list: [2] }
+    }, extra || {});
+  }
+  ok("P0 词表：硬广/软广正则可命中典型话术", API.CHAPTER_RE_HARD_AD.test("限时抢购 小黄车同款") && API.CHAPTER_RE_SOFT_AD.test("关注我 下期再见"));
+  const tMarked = API.chapterTierOf(mkChapNode("9801"), { desc: "推广段" }, "推广段");
+  ok("仅平台标记 → Tier B（仅平台标记，缺少强佐证）", tMarked.tier === "B" && /仅平台标记/.test(tMarked.reason), tMarked);
+  const tAds = API.chapterTierOf(mkChapNode("9802", { is_ads: true }), {}, "推广段");
+  ok("detectAds/parseAwemeInfo.isAds 命中 → Tier A", tAds.tier === "A" && tAds.reason === "平台广告标记", tAds);
+  const tBrand = API.chapterTierOf(mkChapNode("9803", { web_raw_data: JSON.stringify({ brand_ad: { is_ad: true } }) }), {}, "推广段");
+  ok("web_raw_data.brand_ad.is_ad 品牌广告 → Tier A", tBrand.tier === "A" && tBrand.reason === "平台广告标记", tBrand);
+  const tHard = API.chapterTierOf(mkChapNode("9804"), {}, "品牌赞助限时优惠");
+  ok("章节 desc/label 命中硬广词 → Tier A", tHard.tier === "A" && /硬广词命中/.test(tHard.reason), tHard);
+  const tHardDesc = API.chapterTierOf(mkChapNode("9805", { desc: "点击下方链接下单" }), {}, "推广段");
+  ok("视频 desc 命中硬广词 → Tier A", tHardDesc.tier === "A" && /硬广词命中/.test(tHardDesc.reason), tHardDesc);
+  const tCart = API.chapterTierOf(mkChapNode("9806", { product_info: { product_id: "p1", title: "好物" } }), {}, "推广段");
+  ok("挂车字段非空且非收尾话术 → Tier A", tCart.tier === "A" && /挂车商品/.test(tCart.reason), tCart);
+  const tEmptyCart = API.chapterTierOf(mkChapNode("9807", { commerce_info: { promotion_info: null, cart_info: null } }), {}, "推广段");
+  ok("空壳 commerce_info 不误判为挂车 → Tier B", tEmptyCart.tier === "B" && !tEmptyCart.hasCart, tEmptyCart);
+  const tSoft = API.chapterTierOf(mkChapNode("9808"), {}, "关注我，下期预告");
+  ok("软广/自我推广词命中 → Tier B", tSoft.tier === "B" && /软广\/自我推广/.test(tSoft.reason), tSoft);
+  const tCartSoft = API.chapterTierOf(mkChapNode("9809", { product_info: { product_id: "p2" } }), {}, "记得关注，下期再见");
+  ok("挂车但命中收尾话术 → 降级 Tier B", tCartSoft.tier === "B", tCartSoft);
+  ok("图集 aweme_type=68 → Tier C", API.chapterTierOf(mkChapNode("9810", { aweme_type: 68 }), {}, "广告").tier === "C");
+  ok("直播卡片 aweme_type=101 → Tier C", API.chapterTierOf(mkChapNode("9811", { aweme_type: 101 }), {}, "广告").tier === "C");
+  API.collectChaptersFromData({ aweme_list: [
+    mkChapNode("9812"),
+    mkChapNode("9813", { aweme_type: 68 }),
+    mkChapNode("9814", { aweme_type: 101 })
+  ] });
+  ok("采集落 tier/reason；图集/直播卡片不记录", API.chapterRecords["9812"] && API.chapterRecords["9812"].ranges[0].tier === "B"
+    && API.chapterRecords["9812"].ranges[0].reason && !API.chapterRecords["9813"] && !API.chapterRecords["9814"], API.chapterRecords["9812"]);
+  ok("已采集的 Tier A 区间带证据 reason", API.chapterRecords["9001"].ranges[0].tier === "A" && /硬广词命中/.test(API.chapterRecords["9001"].ranges[0].reason));
+  API.collectChaptersFromData({ aweme_list: [{
+    aweme_id: "9815", duration: 60000,
+    chapter_list: [{ timestamp: 0 }, { timestamp: 20000 }, { timestamp: 22000 }, { timestamp: 35000 }],
+    chapter_data: { ad_chapter_index_list: [1] }
+  }] });
+  ok("时长 <3s 的标记章节视为噪声不记录", !API.chapterRecords["9815"]);
+  API.collectChaptersFromData({ aweme_list: [{
+    aweme_id: "9816", duration: 21000,
+    chapter_list: [{ timestamp: 0 }, { timestamp: 20000 }],
+    chapter_data: { ad_chapter_index_list: [1] }
+  }] });
+  ok("末章不足 3s 同样视为噪声不记录", !API.chapterRecords["9816"]);
+  API.hideChapterToast();
+  const fvTierB = makeChapterVideo("9812"); fvTierB.currentTime = 20.5;
+  API.chapterCheckVideo(fvTierB);
+  API.chapterFinishCountdown();
+  ok("Tier B 只提示、不倒计时不自动跳", fvTierB.currentTime === 20.5 && API.hasChapterToastAction());
+  API.chapterConfirmToast();
+  ok("Tier B 手动点「跳过」后才跳转", Math.abs(fvTierB.currentTime - 35.08) < 0.001, fvTierB.currentTime);
+  API.chapterRecords["9817"] = { id: "9817", duration: 60000, ranges: [{ index: 0, start: 59000, end: null, label: "极短末章", tier: "A", reason: "硬广词命中：广告" }], sources: {}, author: "", sig: "9817-tail" };
+  const fvTail = makeChapterVideo("9817"); fvTail.currentTime = 59.1;
+  API.hideChapterToast();
+  API.chapterCheckVideo(fvTail);
+  API.chapterFinishCountdown();
+  ok("末章收缩后不回退、不小于 start", fvTail.currentTime === 59.1, fvTail.currentTime);
+  delete API.chapterRecords["9817"];
+  const segsB = API.chapterComputeSegments(API.chapterRecords["9812"], 60000);
+  ok("chapterComputeSegments 带 tier/reason/openEnded", segsB.length === 1 && segsB[0].tier === "B" && segsB[0].reason && segsB[0].openEnded === false, segsB);
+  function fakeBarFor(id) {
+    const prog = { style: {}, children: [], querySelector() { return null; }, appendChild(c) { this.children.push(c); } };
+    const player = { querySelector(sel) { return sel.indexOf("xgplayer-progress") !== -1 ? prog : null; } };
+    const v = { duration: 60, currentTime: 0, closest(sel) { return sel === "[data-e2e-vid]" ? { getAttribute() { return id; } } : player; } };
+    return { prog, v };
+  }
+  const barB = fakeBarFor("9812"); API.chapterRenderProgressBar(barB.v);
+  const segB = barB.prog.children[0] && barB.prog.children[0].children[0];
+  ok("进度条 Tier B 浅色描边且 title 标注「软广/待确认」", !!segB && /rgba\(255,125,0,\.22\)/.test(segB.style.cssText)
+    && segB.attrs && segB.attrs.title.indexOf("软广/待确认") !== -1, { segB, progChildren: barB.prog.children.length });
+  const barA = fakeBarFor("9002"); API.chapterRenderProgressBar(barA.v);
+  const segA = barA.prog.children[0] && barA.prog.children[0].children[0];
+  ok("进度条 Tier A 保持实色橙段且无「软广/待确认」", !!segA && /background:#ff7d00/.test(segA.style.cssText)
+    && segA.attrs && segA.attrs.title.indexOf("软广/待确认") === -1, { segA, progChildren: barA.prog.children.length });
 
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.7.0
+// @version      2.8.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,19 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.8.1（提示框紧凑化避免遮挡视频）：
+ *   - 章节提示框改为两行窄版（max-width 196px、半透明深底细描边），文案压缩为「营销章节 · 3s」，
+ *     主按钮「跳过」+ 小「不跳」+「×」，不再横占视频右下角大块内容。
+ *
+ * v2.8.0（P0 分层置信识别营销广告 + 区间硬化）：
+ *   1) 采集每个 ad_chapter_index_list 区间时按报告 2.3 分层：Tier A（平台广告标记 /
+ *      硬广词 / 挂车商品且非收尾话术）保留倒计时自动跳；Tier B（仅平台标记、软广或
+ *      自我推广话术）只提示 + 手动「跳过」，不倒计时不自动跳；图集/直播卡片判 Tier C 不记录。
+ *      每区间存 tier 与证据 reason，复用 parseAwemeInfo/detectAds/detectProduct。
+ *   2) 进度条 Tier B 用浅色描边段并在 title 标注「软广/待确认」，Tier A 仍为实色橙段。
+ *   3) 区间硬化：<3s 的标记章节视为噪声不记录；末章跳过终点收缩 1.2s 且不小于 start，
+ *      防章节时间戳偏移把广告后的正片头一起跳掉。
  *
  * v2.7.0（撤销持久化、倒计时可调、交互进度条、统计/复盘、规则预览、例外名单）：
  *   1) 撤销过的「视频id:章节index」持久化到 GM，刷新后仍只提示不自动跳；同标签页加 gmLocal 写后缓存避免异步读旧值。
@@ -278,7 +291,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.7.0"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.8.1"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2316,8 +2329,45 @@
     return out;
   }
 
+  /* P0 分层置信（依据 ad-detection-research.md 2.3）：
+   * Tier A = 平台标记 ad_chapter_index_list + 强佐证（平台广告标记 / 硬广词 / 挂车且非收尾话术）→ 倒计时自动跳；
+   * Tier B = 仅平台标记，或命中软广/自我推广词表 → 只提示 + 手动「跳过」；
+   * Tier C = 图集/直播卡片或低置信，不记录。
+   * 词表按报告原文，保持保守：宁可降级为提示，也不自动误跳正片。 */
+  var CHAPTER_RE_HARD_AD = /(广告|赞助|品牌合作|品牌赞助|官方合作|星图|巨量|探店|体验装|优惠(码|链接|价)?|粉丝(福利|专享)|专属(折扣|价)|券后|秒杀|限时(抢购|优惠)|点击(下方|左下|链接)|评论区(链接|置顶)|小黄车|购物车|同款|下单|购买链接|旗舰店|直播间|秒杀价|广告时间)/i;
+  var CHAPTER_RE_SOFT_AD = /(关注(我|账号|一下)|下期(预告|再见)|更多(视频|内容)(在|请)|完整版在|进入(主页|空间)|加入(粉丝|会员)|合集(里|中)|看(完|完整个)|别走开|马上回来|稍后(更)?精彩|片尾彩蛋|最后(一|1)点|记得(点赞|关注)|我们下期|see you|拜拜)/i;
+  var CHAPTER_MIN_MS = 3000;   // 小于 3s 的标记章节视为噪声
+  var CHAPTER_TAIL_SHRINK_MS = 1200; // 末章 end 收缩 ~1.2s，防时间戳偏移把正片头跳掉
+
+  function chapterRegexHit(re, text) {
+    var m = typeof text === "string" ? text.match(re) : null;
+    return m ? m[0] : "";
+  }
+
+  /** 单个标记章节的分层判定：复用 parseAwemeInfo / detectAds / detectProduct，沙箱内均为纯本地计算 */
+  function chapterTierOf(node, chObj, label) {
+    if (!isObj(node)) return { tier: "C", reason: "", isAd: false, hasCart: false };
+    var awemeType = node.aweme_type;
+    if (awemeType === 68 || Number(awemeType) === 101) return { tier: "C", reason: "图集/直播卡片", isAd: false, hasCart: false };
+    var info = parseAwemeInfo(node);
+    var isAd = Boolean(info && info.isAds) || detectAds(node);
+    var prod = isObj(node.product_info) ? node.product_info : (isObj(node.product) ? node.product : {});
+    var hasCart = Boolean(info && info.isProduct) || detectProduct(node, prod);
+    var chText = label || String((chObj && (chObj.desc || chObj.title || chObj.name)) || "");
+    var hardHit = chapterRegexHit(CHAPTER_RE_HARD_AD, chText) || chapterRegexHit(CHAPTER_RE_HARD_AD, (info && info.desc) || "");
+    var softHit = chapterRegexHit(CHAPTER_RE_SOFT_AD, chText);
+    if (isAd) return { tier: "A", reason: "平台广告标记", isAd: true, hasCart: hasCart };
+    if (hardHit) return { tier: "A", reason: "硬广词命中：" + hardHit, isAd: false, hasCart: hasCart };
+    if (hasCart && !softHit) return { tier: "A", reason: "挂车商品且非收尾话术", isAd: false, hasCart: true };
+    if (softHit) return { tier: "B", reason: "软广/自我推广：" + softHit, isAd: isAd, hasCart: hasCart };
+    return { tier: "B", reason: "仅平台标记，缺少强佐证", isAd: isAd, hasCart: hasCart };
+  }
+
   function chapterExtractFromNode(node) {
     if (!isObj(node) || !Array.isArray(node.chapter_list) || !node.chapter_list.length) return;
+    // Tier C：图集 / 直播卡片无视频章节意义，直接不记录
+    var nodeType = node.aweme_type;
+    if (nodeType === 68 || Number(nodeType) === 101) return;
     var chapters = node.chapter_list;
     var cd = node.chapter_data;
     if (typeof cd === "string") { try { cd = JSON.parse(cd); } catch (e) { return; } }
@@ -2327,6 +2377,12 @@
       : node.group_id !== undefined && node.group_id !== null ? node.group_id : node.groupId;
     if (rawId === undefined || rawId === null || rawId === "") return;
     var id = String(rawId);
+    var dur = chapterNum(node.duration);
+    if (dur === null) dur = chapterNum(node.video_duration);
+    if (dur === null && isObj(node.video)) {
+      dur = chapterNum(node.video.duration);
+      if (dur === null) dur = chapterNum(node.video.duration_ms);
+    }
     var idxs = cd.ad_chapter_index_list;
     var uniq = {};
     var ranges = [];
@@ -2341,9 +2397,14 @@
         var nextTs = chapterNum(chapters[j] && chapters[j].timestamp);
         if (nextTs !== null && nextTs > start) { end = nextTs; break; }
       }
+      // 区间硬化：<3s 的标记章节基本是噪声，不记录（末章用接口时长兜底判定）
+      if (end !== null && end - start < CHAPTER_MIN_MS) continue;
+      if (end === null && dur !== null && dur - start < CHAPTER_MIN_MS) continue;
       var chObj = chapters[idx] || {};
       var label = String(chObj.desc || chObj.title || chObj.name || "").replace(/\s+/g, " ").trim().slice(0, 80);
-      ranges.push({ index: idx, start: start, end: end, label: label });
+      var tierInfo = chapterTierOf(node, chObj, label);
+      if (tierInfo.tier === "C") continue;
+      ranges.push({ index: idx, start: start, end: end, label: label, tier: tierInfo.tier, reason: tierInfo.reason });
     }
     if (!ranges.length) return;
     ranges.sort(function (a, b) { return a.start - b.start; });
@@ -2352,12 +2413,6 @@
     var aObj = isObj(node.author) ? node.author : (isObj(node.author_info) ? node.author_info : null);
     if (aObj) author = String(aObj.nickname || aObj.name || "");
     else if (typeof node.nickname === "string") author = node.nickname;
-    var dur = chapterNum(node.duration);
-    if (dur === null) dur = chapterNum(node.video_duration);
-    if (dur === null && isObj(node.video)) {
-      dur = chapterNum(node.video.duration);
-      if (dur === null) dur = chapterNum(node.video.duration_ms);
-    }
     var prev = chapterRecords[id];
     if (prev) {
       for (var sk in prev.sources) if (Object.prototype.hasOwnProperty.call(prev.sources, sk)) sources[sk] = 1;
@@ -2513,14 +2568,18 @@
   }
 
   var CHAPTER_TOAST_CSS =
-    "#dy-rf-chapter-toast{position:fixed;right:16px;bottom:80px;z-index:2147483647;display:flex;align-items:center;gap:14px;background:#1f2329;color:#fff;padding:10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none;opacity:0;transition:opacity .18s}" +
+    "#dy-rf-chapter-toast{position:fixed;right:14px;bottom:76px;z-index:2147483647;display:flex;flex-direction:column;align-items:flex-start;gap:6px;max-width:196px;min-width:146px;background:rgba(31,35,41,.88);color:#fff;padding:8px 10px;border:1px solid rgba(255,255,255,.12);border-radius:7px;font:12px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.28);pointer-events:none;opacity:0;transition:opacity .18s,background .15s}" +
     "\n#dy-rf-chapter-toast.show{opacity:1;pointer-events:auto}" +
-    "\n#dy-rf-chapter-toast button.undo{border:1px solid #4da3ff;background:rgba(77,163,255,.15);color:#6db7ff;cursor:pointer;font:inherit;padding:5px 12px;border-radius:5px;font-weight:600}" +
-    "\n#dy-rf-chapter-toast button.undo:hover{background:rgba(77,163,255,.28);color:#a8d6ff}" +
-    "\n#dy-rf-chapter-toast button.close{border:0;background:transparent;color:#86909c;cursor:pointer;font:inherit;font-size:17px;line-height:1;padding:2px 4px;margin-left:2px}" +
+    "\n#dy-rf-chapter-toast.show:hover{background:rgba(31,35,41,.96)}" +
+    "\n#dy-rf-chapter-toast span{font-weight:600;color:#fff;white-space:nowrap}" +
+    "\n#dy-rf-chapter-toast .dy-rf-chapter-row{display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px}" +
+    "\n#dy-rf-chapter-toast .dy-rf-chapter-actions{display:flex;align-items:center;gap:4px;width:100%}" +
+    "\n#dy-rf-chapter-toast button.undo{border:0;background:#ff7d00;color:#1f2329;cursor:pointer;font:600 11.5px system-ui,-apple-system,'Microsoft YaHei',sans-serif;padding:4px 9px;border-radius:4px}" +
+    "\n#dy-rf-chapter-toast button.undo:hover{background:#ff9a3d}" +
+    "\n#dy-rf-chapter-toast button.close{border:0;background:transparent;color:#86909c;cursor:pointer;font:15px/1 system-ui,sans-serif;padding:1px 3px;margin-left:auto}" +
     "\n#dy-rf-chapter-toast button.close:hover{color:#fff}" +
-    "\n#dy-rf-chapter-toast button.ignore{border:1px solid #4e5969;background:transparent;color:#c9cdd4;cursor:pointer;font:inherit;padding:5px 9px;border-radius:5px;font-size:12px}" +
-    "\n#dy-rf-chapter-toast button.ignore:hover{border-color:#86909c;color:#fff}";
+    "\n#dy-rf-chapter-toast button.ignore{border:0;background:transparent;color:#c9cdd4;cursor:pointer;font:11px system-ui,-apple-system,'Microsoft YaHei',sans-serif;padding:3px 4px}" +
+    "\n#dy-rf-chapter-toast button.ignore:hover{color:#fff}";
   function ensureChapterToastStyle() {
     if (el("dy-rf-chapter-toast-style")) return;
     try {
@@ -2600,9 +2659,11 @@
         (doc.body || doc.documentElement).appendChild(t);
       }
       t.textContent = "";
+      var row = doc.createElement("div");
+      row.className = "dy-rf-chapter-row";
       var span = doc.createElement("span");
       span.textContent = text;
-      t.appendChild(span);
+      row.appendChild(span);
       var closeBtn = doc.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "close";
@@ -2613,7 +2674,8 @@
         try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
         hideChapterToast();
       }, false);
-      t.appendChild(closeBtn);
+      row.appendChild(closeBtn);
+      t.appendChild(row);
       t.className = "show";
       positionChapterToast();
       if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
@@ -2633,7 +2695,7 @@
       var saved = Math.max(0, (chapterNum(info.end) || 0) - (chapterNum(info.start) || 0));
       st.savedMs = (Number(st.savedMs) || 0) + saved;
       var recent = Array.isArray(st.recent) ? st.recent : [];
-      recent.unshift({ ts: Date.now(), id: String(info.id || ""), label: String(info.label || ""), start: chapterNum(info.start) || 0, end: chapterNum(info.end) || 0, mode: mode });
+      recent.unshift({ ts: Date.now(), id: String(info.id || ""), label: String(info.label || ""), start: chapterNum(info.start) || 0, end: chapterNum(info.end) || 0, mode: mode, tier: String(info.tier || "A") });
       if (recent.length > 30) recent = recent.slice(0, 30);
       st.recent = recent;
       sv(KEY.chapterStats, st);
@@ -2688,7 +2750,7 @@
             if (chapterPromptShown) { try { chapterPromptShown.delete(v); } catch (e) {} }
             if (v && isFinite(prevTime)) v.currentTime = prevTime;
             log("营销章节：已撤销跳过 " + key + "，回到 " + prevTime.toFixed(1) + "s（之后仅提示不自动跳）");
-            showChapterNotice("已撤销跳过：之后仅提示", 2500);
+            showChapterNotice("已撤销 · 仅提示", 2200);
           } catch (e) { warn("撤销跳过失败", e); }
           hideChapterToast();
         };
@@ -2702,31 +2764,36 @@
         (doc.body || doc.documentElement).appendChild(t);
       }
       t.textContent = "";
+      var row1 = doc.createElement("div");
+      row1.className = "dy-rf-chapter-row";
+      var row2 = doc.createElement("div");
+      row2.className = "dy-rf-chapter-actions";
       var span = doc.createElement("span");
-      span.textContent = mode === "countdown" ? "检测到营销章节（" + chapterSkipDelay() + "s 后自动跳过）"
-        : mode === "manual" ? "检测到营销章节" : "已跳过营销章节";
-      t.appendChild(span);
+      span.textContent = mode === "countdown" ? "营销章节 · " + chapterSkipDelay() + "s"
+        : mode === "manual" ? "营销章节 · 仅提示" : "已跳过营销章节";
+      row1.appendChild(span);
       var btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "undo";
-      btn.textContent = mode === "countdown" ? "立即跳过" : mode === "manual" ? "跳过" : "撤销跳过";
+      btn.textContent = mode === "countdown" ? "跳过" : mode === "manual" ? "跳过" : "撤销";
       btn.addEventListener("click", function (e) {
         try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
         if (chapterToastAction) chapterToastAction();
       }, false);
-      t.appendChild(btn);
+      row2.appendChild(btn);
       if (mode === "countdown" || mode === "manual") {
         var igBtn = doc.createElement("button");
         igBtn.type = "button";
         igBtn.className = "ignore";
-        igBtn.textContent = "不跳此视频";
+        igBtn.textContent = "不跳";
+        igBtn.title = "不跳此视频（加入章节跳过例外）";
         igBtn.addEventListener("click", function (e) {
           try { if (e && e.stopPropagation) e.stopPropagation(); } catch (e2) {}
           try { chapterAddIgnoreId(info && info.id ? info.id : (chapterToastInfo && chapterToastInfo.id)); } catch (e2) {}
           hideChapterToast();
-          showChapterNotice("已加入章节跳过例外", 2500);
+          showChapterNotice("已加入例外", 2200);
         }, false);
-        t.appendChild(igBtn);
+        row2.appendChild(igBtn);
       }
       var closeBtn = doc.createElement("button");
       closeBtn.type = "button";
@@ -2740,7 +2807,9 @@
         if (mode !== "skipped" && chapterPromptShown) { try { chapterPromptShown.set(v, key); } catch (e2) {} }
         hideChapterToast();
       }, false);
-      t.appendChild(closeBtn);
+      row1.appendChild(closeBtn);
+      t.appendChild(row1);
+      t.appendChild(row2);
       t.className = "show";
       positionChapterToast();
       if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
@@ -2759,7 +2828,7 @@
             }
           } catch (e) {}
           if (left <= 0) { countdownAction(true); return; }
-          span.textContent = "检测到营销章节（" + left + "s 后自动跳过）";
+          span.textContent = "营销章节 · " + left + "s";
           chapterCountdownTimer = setTimeout(function () { tick(left - 1); }, 1000);
         };
         tick(chapterSkipDelay());
@@ -2782,12 +2851,15 @@
       for (var i = 0; i < rec.ranges.length; i++) {
         var r = rec.ranges[i];
         var end = r.end;
-        if (end === null) {
+        var openEnded = end === null;
+        if (openEnded) {
           var durMs = chapterNum(rec.duration);
           if (durMs !== null && durMs > 0) end = durMs;
           if (end === null && chapterNum(v.duration) !== null) end = v.duration * 1000;
+          // 末章收缩 ~1.2s 防跳多（时间戳偏移会把正片头一起跳掉），且不能小于 start
+          if (end !== null) end = Math.max(r.start, end - CHAPTER_TAIL_SHRINK_MS);
         }
-        if (end === null || !(end > r.start)) continue;
+        if (end === null || !(end > r.start) || end - r.start < CHAPTER_MIN_MS) continue;
         if (curMs < r.start - 120 || curMs >= end - 80) continue;
         matched = true;
         var key = rec.id + ":" + r.index;
@@ -2799,12 +2871,14 @@
         if (chapterPromptShown && chapterPromptShown.get(v) === key) return;
         if (chapterPromptShown) { try { chapterPromptShown.set(v, key); } catch (e) {} }
         var delay = chapterSkipDelay();
-        if (chapterManualKeys[key] || !delay) {
-          log("营销章节：检测到营销章节（仅提示，不自动跳）" + key);
-          showChapterSkipToast(v, key, cur, "manual", target, { start: r.start, end: end, label: r.label, id: rec.id });
+        var tier = r.tier === "B" ? "B" : "A";
+        var info = { start: r.start, end: end, label: r.label, id: rec.id, tier: tier, reason: r.reason || "" };
+        if (tier === "B" || chapterManualKeys[key] || !delay) {
+          log("营销章节：检测到营销章节（" + (tier === "B" ? "Tier B " + info.reason + "，仅提示" : "仅提示，不自动跳") + "）" + key);
+          showChapterSkipToast(v, key, cur, "manual", target, info);
         } else {
-          log("营销章节：检测到营销章节（" + delay + "s 后自动跳过）" + key);
-          showChapterSkipToast(v, key, cur, "countdown", target, { start: r.start, end: end, label: r.label, id: rec.id });
+          log("营销章节：检测到营销章节（" + delay + "s 后自动跳过，Tier A " + info.reason + "）" + key);
+          showChapterSkipToast(v, key, cur, "countdown", target, info);
         }
         return;
       }
@@ -2843,7 +2917,7 @@
       if (!(end > r.start)) continue;
       var left = Math.max(0, Math.min(100, r.start / totalMs * 100));
       var width = Math.max(0, Math.min(100 - left, (end - r.start) / totalMs * 100));
-      if (width > 0) out.push({ left: left, width: width, start: r.start, end: end, index: r.index, label: r.label || "" });
+      if (width > 0) out.push({ left: left, width: width, start: r.start, end: end, index: r.index, label: r.label || "", tier: r.tier === "B" ? "B" : "A", reason: r.reason || "", openEnded: r.end === null });
     }
     return out;
   }
@@ -2882,8 +2956,14 @@
         (function (s) {
           var seg = doc.createElement("div");
           seg.className = "dy-rf-chapter-seg";
-          seg.style.cssText = "position:absolute;top:0;height:100%;left:" + s.left.toFixed(3) + "%;width:" + s.width.toFixed(3) + "%;background:#ff7d00;border-radius:2px;opacity:.9;pointer-events:auto;cursor:pointer";
-          seg.setAttribute("title", "营销章节 " + chapterFmtSec(s.start) + "–" + chapterFmtSec(s.end) + (s.label ? "：" + s.label : "") + "（点击跳过，拖动进度条不受影响）");
+          var soft = s.tier === "B";
+          var segEnd = s.openEnded ? Math.max(s.start, s.end - CHAPTER_TAIL_SHRINK_MS) : s.end;
+          seg.style.cssText = "position:absolute;top:0;height:100%;left:" + s.left.toFixed(3) + "%;width:" + s.width.toFixed(3) + "%;"
+            + (soft ? "background:rgba(255,125,0,.22);border:1px solid #ff7d00;box-sizing:border-box;opacity:.95;"
+                   : "background:#ff7d00;border-radius:2px;opacity:.9;")
+            + "pointer-events:auto;cursor:pointer";
+          seg.setAttribute("title", "营销章节" + (soft ? "（软广/待确认" + (s.reason ? "：" + s.reason : "") + "）" : "")
+            + " " + chapterFmtSec(s.start) + "–" + chapterFmtSec(segEnd) + (s.label ? "：" + s.label : "") + "（点击跳过，拖动进度条不受影响）");
           // 区分真点击和拖动进度条：pointerdown 不拦截播放器，只有无位移抬起才视为点击跳过
           var downX = null, moved = false, handledAt = 0;
           seg.addEventListener("pointerdown", function (e) {
@@ -2900,11 +2980,11 @@
               handledAt = Date.now();
               var dur = chapterNum(v.duration);
               var maxSec = dur !== null && dur > 0 ? Math.max(0, dur - 0.01) : Infinity;
-              var target = Math.min(s.end / 1000 + 0.08, maxSec);
+              var target = Math.min(segEnd / 1000 + 0.08, maxSec);
               var curNow = chapterNum(v.currentTime);
               if (curNow !== null && isFinite(target) && target > curNow + 0.005) {
                 if (chapterPromptShown) chapterPromptShown.delete(v);
-                chapterDoSkip(v, rec.id + ":" + s.index, curNow, target, true, { start: s.start, end: s.end, label: s.label, id: rec.id });
+                chapterDoSkip(v, rec.id + ":" + s.index, curNow, target, true, { start: s.start, end: segEnd, label: s.label, id: rec.id, tier: s.tier, reason: s.reason });
               }
             } catch (e2) {}
           }, false);
@@ -4521,6 +4601,11 @@
       collectChaptersFromList: collectChaptersFromList,
       collectChaptersFromText: collectChaptersFromText,
       chapterExtractFromNode: chapterExtractFromNode,
+      chapterTierOf: chapterTierOf,
+      CHAPTER_RE_HARD_AD: CHAPTER_RE_HARD_AD,
+      CHAPTER_RE_SOFT_AD: CHAPTER_RE_SOFT_AD,
+      CHAPTER_MIN_MS: CHAPTER_MIN_MS,
+      CHAPTER_TAIL_SHRINK_MS: CHAPTER_TAIL_SHRINK_MS,
       chapterCheckVideo: chapterCheckVideo,
       chapterUndoLastSkip: function () { if (chapterToastMode === "skipped" && chapterToastAction) chapterToastAction(); },
       chapterFinishCountdown: function () { if (chapterFinishCountdownAction) chapterFinishCountdownAction(); },
@@ -4542,6 +4627,7 @@
       hasChapterToastAction: function () { return typeof chapterToastAction === "function"; },
       chapterConfirmToast: function () { if (chapterToastAction) chapterToastAction(); },
       chapterComputeSegments: chapterComputeSegments,
+      chapterRenderProgressBar: chapterRenderProgressBar,
       chapterToastCoords: chapterToastCoords,
       chapterRecords: chapterRecords,
       isChapterSkipEnabled: isChapterSkipEnabled,
