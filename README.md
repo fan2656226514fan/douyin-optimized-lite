@@ -56,9 +56,9 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 | 屏蔽广告视频 | 字段级 `isAds`：`is_ads` / `is_ad` / `raw_ad_data` / `ad_info` / `brand_ad.is_ad` |
 | 屏蔽商品推广/带货 | 字段级 `isProduct`：`product_info` / `commerce_info` / `promotions` / `cart_info` / `anchor_info`（type=2 或 extra 含 product_id） |
 | 屏蔽广告话术 | ~55 个带货/引流关键词（仅匹配文案不匹配作者名） |
-| 屏蔽直播/直播间卡片 | 字段级 `isLive`：`cell_room`（对象或 JSON 字符串）/ `aweme_type=101`（含字符串）/ `live_reason` / `live_info`；模块/搜索接口的 `item.cell_room` 也会合并识别 |
+| 屏蔽直播/直播间卡片 | 字段级 `isLive`：`cell_room` / `cellRoom` / `cell_room_info`（对象或 JSON 字符串、嵌套 rawdata）/ `aweme_type=101`（含字符串）/ `live_reason` / `is_live` / `rid+live_status` / `live_info` / `live_room` / `webcast_room` / `room_info` / `author.room_data`；模块/搜索接口的 `item` 直播字段也会合并识别；首屏 SSR 直播卡片由轻量 DOM 守卫补拦 |
 | 屏蔽女权/男女对立/觉醒内容 | 女权/男女对立/婚恋引战/女性成长/觉醒关键词（含少量高召回泛词，误杀可删词） |
-| 屏蔽AI生成视频 | 字段级 `isAigc`：`is_aigc_media` / `is_aigc` / 非空 `aigc_info` / `aigc_type>0`（含 video 内）/ `video_control.download_info.fail_info.reason=aigc_forbidden` / `fail_info.msg` 含「AI生成」/ `risk_infos.content` 的作者声明「内容由 AI 生成」；关键词兜底覆盖 `desc/textExtra/videoTag/mixInfoName/seriesName/riskInfoContent`（兼容「AI 生成」带空格写法） |
+| 屏蔽AI生成视频 | 字段级 `isAigc`：`is_aigc_media` / `is_aigc` / `author_artificial_label` / `aigc_clip` / 非空 `aigc_info` / `aigc_type>0`（含 video 内）/ `video_control.download_info.fail_info.reason=aigc_forbidden` / `fail_info.msg` 含「AI生成」/ `risk_infos.content`、`declaration_info`、`ai_generation_info` 等声明字段含「内容由 AI 生成」；关键词兜底覆盖 `desc/textExtra/videoTag/mixInfoName/seriesName/riskInfoContent`（兼容「AI 生成」带空格写法与「内容为AI技术制作 / 疑似使用了AI生成技术」）；首屏 SSR 的 AI 声明视频由轻量 DOM 守卫补拦 |
 | 屏蔽网赚/刷单/荐股/博彩引流 | 引流话术关键词 |
 | 屏蔽短剧/小说推文引流 | 推文引流关键词 |
 | 屏蔽卖课/知识付费 | 卖课话术 |
@@ -88,7 +88,7 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 - 过滤结果按 URL 缓存（LRU 最多 3 个），抖音请求同一 URL 时直接命中
 - 用原始 fetch 发请求（绕过自身 hook），避免死循环
 - 限制：推荐页 `/aweme/v1/web/tab/feed/` 以 `refresh_index` 翻页且查询参数带 `a_bogus` 签名，改参数重放会被服务端 404 拒绝；该接口只做过滤，补页/预取自动跳过，不会发出无效请求
-- 限制：推荐页首次进入的视频由页面 SSR（`__pace_f` / `RENDER_DATA`）内嵌，不经 XHR/fetch，无法拦截；用户真实滚动后的翻页（`/aweme/v1/web/tab/feed/`）才会被过滤
+- 限制：推荐页首次进入的视频由页面 SSR（`__pace_f` / `RENDER_DATA`）内嵌，不经 XHR/fetch，接口层过滤器无法拦截；v2.11.2 起这类首屏卡片仅由轻量 DOM 守卫按明确标记补拦（直播卡片 `[data-e2e="feed-live"]` 或「直播中」+「进入直播间」，AI 视频「作者声明：内容由 AI 生成」横幅），只隐藏卡片并暂停其视频、不派发合成滚轮/按键；用户真实滚动后的翻页（`/aweme/v1/web/tab/feed/`）才会走接口过滤
 
 ### 全屏 + 清屏（v2.3.0）
 
@@ -130,11 +130,19 @@ v2.2.5 起已移除「强制：超清 4K / 2K / …」档位、「记住手动�
 ## 开发与测试
 
 ```bash
-node tests/selftest.js   # 247 项断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步（含脚本猫 GM_xmlhttpRequest 优先与回退）/推荐页整批过滤兜底/自动跳过营销章节（P0 分层置信与区间硬化）/自动最高画质/AIGC声明与直播兜底/休息提醒文案判定/全屏清屏样式/toast 样式独立注入/自动画质不弹提示
+node tests/selftest.js   # 断言：画质档位/字段解析/匹配语义/4种响应结构改写/异步规则/游标与缓存键/规则文件校验/规则自动同步（含脚本猫 GM_xmlhttpRequest 优先与回退）/推荐页整批过滤兜底/自动跳过营销章节（P0 分层置信与区间硬化）/自动最高画质/AIGC声明与直播兜底/首屏 SSR DOM 守卫/休息提醒文案判定/全屏清屏样式/toast 样式与面板内居中置底/自动画质不弹提示
 node tests/hook-test.js  # 15 项断言：fetch/XHR hook、补页、预取缓存、responseType=json、统计
 ```
 
 ## 版本
+
+**2.11.2**（首屏 SSR 直播/AI 卡片守卫 + 弹窗内提示归属 + 字段补齐）：
+- 根因：推荐页首屏视频由 SSR（ `__pace_f` / `RENDER_DATA`）内嵌、不经 XHR/fetch，接口层过滤器完全看不到，因此首屏的「作者声明：内容由 AI 生成」视频与直播卡片都会漏出；同时补齐新版直播/AI 声明字段以防接口形态变化
+- AI：`riskInfoContentOf` 兼容数组/嵌套对象及 `declaration_info` / `ai_generation_info` / `author_artificial_label` / `aweme_label` / `aigc_info`；`detectAigc` 补 `author_artificial_label` / `aigc_clip`；声明文案补「内容为AI技术制作」「疑似使用了AI生成技术」；规则 `rule-aigc-text` 同步扩词
+- 直播：`isLive` 补 `cellRoom` / `cell_room_info` / `is_live` / `rid+live_status` / `live_room` / `webcast_room` / `room_info` / `author.room_data`；`extractAweme` 合并 item 上的多种直播字段
+- 首屏 DOM 守卫：只认 `[data-e2e="feed-live"]` / `LivePlayer_Preview` /「直播中」+「进入直播间」与明确 AI 声明横幅；打 `data-dy-rf-live` / `data-dy-rf-aigc` + `visibility:hidden`（保留 slide 高度，避免 translateY 错位）+ 暂停其 video 并写 GM_log；用户主页/关闭过滤器不启用，绝不合成滚轮/按键
+- 提示框归属：设置面板打开时通用 toast 与章节提示框统一水平居中、贴在面板下部（`bottom:88px`）、层级在遮罩之上；面板关闭恢复顶部/视频右下角
+- 合并审查报告 P0/P1 判定引擎修复：`detectProduct` 去掉 `anchor.type=2`（POI 门店）误杀，改判 `type=3/33`、`anchors` 数组、`simple_promotions`、星图与 `commerce_info` 白名单键；`detectAds` 补 `is_ad:1` 并排除 `raw_ad_data:"0"/"{}"` 空标记；`isLive` 拒绝非法 JSON/空壳 `cell_room`；`detectAigc` 排除 `aigc_info:{type:0}` 空壳并兼容字符串 `"1"`
 
 **2.10.3**（修复打开设置面板时误报「无播放视频」）：
 - `activeVideoEl` 兜底识别已暂停但可见的正片 video（打开扩展面板可能暂停播放），不再误报「无播放视频」

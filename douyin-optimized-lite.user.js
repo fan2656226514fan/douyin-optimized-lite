@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.11.1
+// @version      2.11.2
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,6 +64,20 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.11.2（首屏 SSR 直播/AI 卡片守卫 + 弹窗内提示归属 + 字段补齐）：
+ *   - 推荐页首屏数据由 SSR（__pace_f / RENDER_DATA）内嵌不经 XHR/fetch，接口层过滤器看不到首屏直播卡片与
+ *     AI 声明视频；新增与 restGuard 同款轻量 MutationObserver 守卫，只识别明确 [data-e2e="feed-live"] /
+ *     「直播中」+「进入直播间」与「作者声明：内容由 AI 生成」横幅，打 data-dy-rf-live / data-dy-rf-aigc
+ *     并暂停其 video（visibility:hidden 保留布局高度，不动轮播 translateY，不派发合成滚轮/按键）；
+ *     用户主页与关闭过滤器时不启用。
+ *   - isLive 补齐 cellRoom / cell_room_info / is_live / rid+live_status / live_room / webcast_room /
+ *     room_info / author.room_data；detectAigc 与 riskInfoContentOf 补齐 declaration_info /
+ *     ai_generation_info / author_artificial_label / aigc_clip 及数组/嵌套对象声明文本。
+ *   - 提示框归属当前最上层界面：设置面板打开时通用 toast 与章节提示统一水平居中、贴在面板下部
+ *     （bottom:88px），层级在遮罩之上；面板关闭后恢复原位置。
+ *   - 合并判定引擎审查：detectProduct 去 POI 误杀并补商品卡/星图/anchors；detectAds 补 is_ad=1、
+ *     排除 raw_ad_data="0"；isLive 拒绝非法 JSON/空壳 cell_room；detectAigc 排除 aigc_info:{type:0}。
  *
  * v2.11.1（修复播放体验页渲染错误 aDef is not defined）：
  *   - renderQualityTab 复用 qualityLineText()，去掉遗留的 aDef 引用；同时消除 github.com 字面的静态扫描误报。
@@ -330,7 +344,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.11.1"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.11.2"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -1064,6 +1078,13 @@
     if (typeof str === "object") return str;
     try { return JSON.parse(str); } catch (e) { return {}; }
   }
+  /** 严格解析对象/JSON 字符串：非法 JSON 或空串返回 null（不返回 {} 空壳） */
+  function parseJSONObject(str) {
+    if (typeof str === "string") {
+      try { var v = JSON.parse(str); return isObj(v) ? v : null; } catch (e) { return null; }
+    }
+    return isObj(str) ? str : null;
+  }
   function isObj(v) { return typeof v === "object" && v !== null; }
   function arr(v) { return Array.isArray(v) ? v : []; }
   function str(v) { return v === undefined || v === null ? "" : String(v); }
@@ -1115,37 +1136,73 @@
    * （广告 / 带货 / 直播 / AIGC），使 isAds/isProduct/isLive/isAigc 规则真正命中。
    */
   function detectAds(aweme) {
-    if (aweme.is_ads === true || aweme.is_ads === 1 || aweme.is_ad === true) return true;
-    if (aweme.raw_ad_data !== undefined && aweme.raw_ad_data !== null) {
-      if (typeof aweme.raw_ad_data !== "string" || aweme.raw_ad_data.trim() !== "") return true;
-      if (typeof aweme.raw_ad_data === "object" && Object.keys(aweme.raw_ad_data).length > 0) return true;
+    if (!isObj(aweme)) return false;
+    // protobuf 实测 is_ad = f.v != 0，web JSON 里可能是数值 1 / 字符串 "1"
+    if (aweme.is_ads === true || aweme.is_ads === 1 || aweme.is_ads === "1" ||
+        aweme.is_ad === true || aweme.is_ad === 1 || aweme.is_ad === "1") return true;
+    var rawAd = aweme.raw_ad_data;
+    if (rawAd !== undefined && rawAd !== null) {
+      // 实测 "0" / "{}" / "[]" 是「无广告」空标记，不是广告
+      if (typeof rawAd === "string") {
+        var s = rawAd.trim();
+        if (s !== "" && s !== "0" && s !== "null" && s !== "{}" && s !== "[]") return true;
+      } else if (isObj(rawAd)) {
+        if (Object.keys(rawAd).length > 0) return true;
+      } else if (rawAd !== 0 && rawAd !== false) {
+        return true;
+      }
     }
-    if (isObj(aweme.ad_info) && (aweme.ad_info.ad_id || aweme.ad_info.creative_id || aweme.ad_info.type)) return true;
-    if (typeof aweme.web_raw_data === "string" && aweme.web_raw_data) {
-      var webRaw = toJSON(aweme.web_raw_data);
-      var brandAd = webRaw && webRaw.brand_ad;
-      if (typeof brandAd === "string") brandAd = toJSON(brandAd);
-      if (brandAd && brandAd.is_ad) return true;
+    if (isObj(aweme.ad_info) && (aweme.ad_info.is_ad === true || aweme.ad_info.is_ad === 1 ||
+        aweme.ad_info.ad_id || aweme.ad_info.creative_id ||
+        (aweme.ad_info.type && Number(aweme.ad_info.type) !== 0))) return true;
+    var webRaw = typeof aweme.web_raw_data === "string" ? parseJSONObject(aweme.web_raw_data) : aweme.web_raw_data;
+    if (isObj(webRaw)) {
+      var brandAd = typeof webRaw.brand_ad === "string" ? parseJSONObject(webRaw.brand_ad) : webRaw.brand_ad;
+      if (isObj(brandAd) && (brandAd.is_ad === true || brandAd.is_ad === 1)) return true;
+      if (webRaw.is_ad === true || webRaw.is_ad === 1) return true;
     }
+    var rawData = typeof aweme.rawdata === "string" ? parseJSONObject(aweme.rawdata) : aweme.rawdata;
+    if (isObj(rawData) && (rawData.is_ad === true || rawData.is_ad === 1) && !isObj(aweme.cell_room)) return true;
     return false;
   }
 
-  /** 取 risk_infos 里的作者声明文本（兼容 content 为字符串或对象） */
-  function riskInfoContentOf(aweme) {
-    var risk = aweme && aweme.risk_infos;
-    if (!isObj(risk)) return "";
-    if (typeof risk.content === "string") return risk.content;
-    if (isObj(risk.content)) {
-      var t = risk.content.text || risk.content.content || risk.content.title || "";
-      return typeof t === "string" ? t : "";
+  /** 从单个声明/风险字段里取文本（兼容字符串、对象、数组） */
+  function declarationTextOf(v) {
+    if (typeof v === "string") return v;
+    if (Array.isArray(v)) {
+      var s = "";
+      for (var i = 0; i < v.length; i++) {
+        var t = declarationTextOf(v[i]);
+        if (t) s += (s ? " " : "") + t;
+      }
+      return s;
     }
-    return "";
+    if (!isObj(v)) return "";
+    var keys = ["content", "text", "title", "label", "desc", "tips", "risk_content", "declaration", "name"];
+    var parts = [];
+    for (var k = 0; k < keys.length; k++) {
+      var t2 = declarationTextOf(v[keys[k]]);
+      if (t2) parts.push(t2);
+    }
+    return parts.join(" ");
+  }
+
+  /** 取 risk_infos 及作者声明相关字段里的声明文本（兼容 content 为字符串/对象/数组） */
+  function riskInfoContentOf(aweme) {
+    if (!isObj(aweme)) return "";
+    var keys = ["risk_infos", "risk_info", "declaration_info", "ai_generation_info", "author_artificial_label", "aweme_label", "aigc_info"];
+    var parts = [];
+    for (var i = 0; i < keys.length; i++) {
+      var t = declarationTextOf(aweme[keys[i]]);
+      if (t) parts.push(t);
+    }
+    return parts.join(" ");
   }
 
   /** 是否为「内容由 AI 生成」类声明/提示文本（只用于声明字段，避免误伤普通视频） */
   function isAigcDeclarationText(text) {
     if (typeof text !== "string" || !text) return false;
-    return /内容由\s*AI\s*生成|由\s*AI\s*生成|AI\s*生成内容|含\s*AI\s*生成|人工智能生成|AIGC/i.test(text);
+    return /内容(?:由|为)\s*AI\s*(?:技术)?\s*(?:生成|制作|合成)|由\s*AI\s*(?:技术)?\s*(?:生成|制作|合成)|AI\s*(?:生成|制作|合成)(?:的)?(?:内容|视频|作品|技术)|含\s*AI\s*生成|疑似使用\s*了?\s*AI|人工智能(?:生成|合成)|AIGC/i.test(text);
   }
 
   /** 下载受限信息：新版接口把「作品含AI生成内容」写在 video_control.download_info.fail_info 里 */
@@ -1160,13 +1217,27 @@
   }
 
   function detectAigc(aweme) {
-    if (aweme.is_aigc_media === true || aweme.is_aigc_media === 1) return true;
-    if (aweme.is_aigc === true || aweme.is_aigc === 1) return true;
-    if (aweme.aigc_info && typeof aweme.aigc_info === "object" && Object.keys(aweme.aigc_info).length > 0) return true;
+    if (!isObj(aweme)) return false;
+    if (aweme.is_aigc_media === true || aweme.is_aigc_media === 1 || aweme.is_aigc_media === "1") return true;
+    if (aweme.is_aigc === true || aweme.is_aigc === 1 || aweme.is_aigc === "1") return true;
+    if (aweme.author_artificial_label === true || aweme.author_artificial_label === 1 || aweme.author_artificial_label === "1") return true;
+    if (aweme.aigc_clip === true || aweme.is_aigc_clip === true) return true;
+    // aigc_info:{type:0} 等空壳不算 AIGC，只认明确标记
+    var ai = aweme.aigc_info;
+    if (isObj(ai)) {
+      if (Number(ai.type) > 0 || ai.is_aigc === true || ai.is_aigc === 1 || ai.is_aigc === "1") return true;
+      var aiKeys = ["label", "label_text", "title", "content", "declaration", "reason", "sub_type", "tag"];
+      for (var ak = 0; ak < aiKeys.length; ak++) {
+        var av = ai[aiKeys[ak]];
+        if (Number(av) > 0) return true;
+        if (typeof av === "string" && av.trim() !== "" && av.trim() !== "0" &&
+            (aiKeys[ak] === "reason" || isAigcDeclarationText(av))) return true;
+      }
+    }
     if (aweme.aigc_type && Number(aweme.aigc_type) > 0) return true;
     var v = aweme.video;
-    if (isObj(v) && (v.is_aigc === true || Number(v.aigc_type) > 0)) return true;
-    // 作者声明「内容由 AI 生成」（risk_infos.content）
+    if (isObj(v) && (v.is_aigc === true || Number(v.aigc_type) > 0 || v.aigc_clip === true)) return true;
+    // 作者声明「内容由 AI 生成」（risk_infos.content / declaration_info 等声明字段）
     if (isAigcDeclarationText(riskInfoContentOf(aweme))) return true;
     // 下载受限提示：reason=aigc_forbidden 或 msg「作品含AI生成内容暂不可下载」
     var fi = aigcFailInfoOf(aweme);
@@ -1194,20 +1265,45 @@
     return true;
   }
 
+  /** 锚点是否为商品/电商锚点（type=2 实测是 POI 门店，商品卡为 3/33） */
+  function anchorHasProduct(anchor) {
+    if (anchor.product_id || anchor.promotion_id || anchor.product_id_str || anchor.shop_id) return true;
+    var type = Number(anchor.type !== undefined ? anchor.type : anchor.anchor_type);
+    if (type === 3 || type === 33) return true;
+    var extra = anchor.extra;
+    if (typeof extra === "string") { try { extra = JSON.parse(extra); } catch (e) {} }
+    var ex = typeof extra === "string" ? extra : JSON.stringify(extra || "");
+    if (/"(poi_id|poi_name|game_id)"/.test(ex)) return false;
+    return /"(product_id|product_info|promotion_id|shop_id|mall_id|commerce_info|ec_product|ec_[^"]+)"/.test(ex);
+  }
+
+  /** 挂车/商品/商单：以白名单结构化字段判定，避免 POI 与普通 commerce_info 空壳误杀 */
   function detectProduct(aweme, product) {
+    if (!isObj(aweme)) return false;
     if (isObj(product) && (product.product_id || product.id || product.title)) return true;
-    if (hasMeaningfulValue(aweme.commerce_info)) return true;
+    var ci = aweme.commerce_info;
+    if (isObj(ci)) {
+      if (ci.is_ad === true || ci.is_ad === 1 || ci.is_ad === "1" || ci.has_goods === 1 ||
+          Number(ci.head_image_num) > 0 || Number(ci.ad_source) > 0 || Number(ci.ad_auction_type) > 0) return true;
+      var ciKeys = ["product_info", "promotion_info", "ecom_info", "commodity_info", "shop_info", "products_info", "simple_promotions"];
+      for (var c = 0; c < ciKeys.length; c++) { if (hasMeaningfulValue(ci[ciKeys[c]])) return true; }
+    }
     if (hasMeaningfulValue(aweme.promotions)) return true;
     if (hasMeaningfulValue(aweme.cart_info)) return true;
+    if (hasMeaningfulValue(aweme.products_info) || hasMeaningfulValue(aweme.shop_info) ||
+        hasMeaningfulValue(aweme.ecom_info) || hasMeaningfulValue(aweme.commodity_info)) return true;
+    var sp = typeof aweme.simple_promotions === "string" ? parseJSONObject(aweme.simple_promotions) : aweme.simple_promotions;
+    if (hasMeaningfulValue(sp)) return true;
+    // 星图/商单标记
+    if (aweme.is_star_atlas === 1 || aweme.is_star_atlas === true || aweme.is_star_atlas === "1" ||
+        hasMeaningfulValue(aweme.star_atlas_info)) return true;
     var anchor = aweme.anchor_info;
-    if (isObj(anchor)) {
-      if (anchor.product_id || anchor.promotion_id) return true;
-      var extra = anchor.extra;
-      if (typeof extra === "string") { try { extra = JSON.parse(extra); } catch (e) {} }
-      var ex = typeof extra === "string" ? extra : JSON.stringify(extra || "");
-      if (/"(product_id|product_info|promotion_id|shop_id|mall_id|commerce_info|ec_product|shopping_)"/.test(ex)) return true;
-      // 抖音 anchor_info.type=2 为商品/购物车锚点；type=13017 是游戏锚点，不命中
-      if (Number(anchor.type) === 2) return true;
+    if (isObj(anchor) && anchorHasProduct(anchor)) return true;
+    var anchors = aweme.anchors;
+    if (Array.isArray(anchors)) {
+      for (var i = 0; i < anchors.length; i++) {
+        if (isObj(anchors[i]) && anchorHasProduct(anchors[i])) return true;
+      }
     }
     return false;
   }
@@ -1253,17 +1349,30 @@
 
     d.isAds = detectAds(aweme);
 
-    // 直播间卡片：cell_room 结构（对象或 JSON 字符串），或 aweme_type=101 的直播条目
+    // 直播间卡片：cell_room 结构（有效 JSON 对象/JSON 字符串，含驼峰 cellRoom/cell_room_info），
+    // 或 aweme_type=101 / live_reason / is_live / rid+live_status / room_id / author 直播字段
     var liveRaw = null;
-    var cellRoom = aweme.cell_room;
-    if (typeof cellRoom === "string") cellRoom = toJSON(cellRoom);
-    if (isObj(cellRoom)) {
+    var cellRoom = aweme.cell_room !== undefined ? aweme.cell_room : (aweme.cellRoom !== undefined ? aweme.cellRoom : aweme.cell_room_info);
+    cellRoom = parseJSONObject(cellRoom);
+    if (cellRoom && hasMeaningfulValue(cellRoom)) {
       d.isLive = true;
-      liveRaw = typeof cellRoom.rawdata === "string" ? toJSON(cellRoom.rawdata) : cellRoom.rawdata;
-      if (!isObj(liveRaw)) liveRaw = cellRoom;
-    } else if (Number(aweme.aweme_type) === 101 || aweme.live_reason || isObj(aweme.live_info) || isObj(aweme.cell_room_info)) {
+      var rawInCell = typeof cellRoom.rawdata === "string" ? parseJSONObject(cellRoom.rawdata)
+        : (isObj(cellRoom.rawdata) && hasMeaningfulValue(cellRoom.rawdata) ? cellRoom.rawdata : null);
+      liveRaw = rawInCell || cellRoom;
+    } else if (Number(aweme.aweme_type) === 101 || aweme.live_reason || aweme.is_live === true || aweme.is_live === 1 || aweme.is_live === "1" ||
+        (aweme.rid && aweme.live_status !== undefined) || aweme.room_id || author.room_id ||
+        hasMeaningfulValue(aweme.live_info) || hasMeaningfulValue(aweme.live_room) || hasMeaningfulValue(aweme.webcast_room) ||
+        hasMeaningfulValue(aweme.room_info) || hasMeaningfulValue(aweme.live_sort_info) ||
+        hasMeaningfulValue(author.room_data) || hasMeaningfulValue(author.roomData)) {
       d.isLive = true;
-      liveRaw = aweme.rawdata ? (typeof aweme.rawdata === "string" ? toJSON(aweme.rawdata) : aweme.rawdata) : null;
+      liveRaw = typeof aweme.rawdata === "string" ? parseJSONObject(aweme.rawdata) : (isObj(aweme.rawdata) ? aweme.rawdata : null);
+      if (!liveRaw) {
+        var nested = [aweme.cell_room_info, aweme.live_info, aweme.live_room, aweme.webcast_room, author.room_data, author.roomData];
+        for (var ni = 0; ni < nested.length; ni++) {
+          var nv = typeof nested[ni] === "string" ? parseJSONObject(nested[ni]) : nested[ni];
+          if (nv && hasMeaningfulValue(nv)) { liveRaw = nv; break; }
+        }
+      }
     }
     if (d.isLive && isObj(liveRaw)) {
       var owner = liveRaw.owner || {};
@@ -1880,26 +1989,34 @@
     return Array.isArray(list) ? list : null;
   }
 
+  /** 模块/搜索/follow 列表项把直播信息挂在 item 上，合并到 aweme 对象里统一判定 */
+  function mergeItemLiveFields(item, a) {
+    if (!isObj(a)) return a;
+    var keys = ["cell_room", "cellRoom", "cell_room_info", "live_info"];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (item[k] !== undefined && item[k] !== null && (a[k] === undefined || a[k] === null)) a[k] = item[k];
+    }
+    return a;
+  }
+
   /** 从列表项里取出 aweme 对象 */
   function extractAweme(meta, item) {
     if (!isObj(item)) return {};
     if (meta.type === 1) return item;
     if (meta.type === 2) {
       var a = item.aweme || item.aweme_info || {};
-      if (isObj(a) && isObj(item.cell_room)) a.cell_room = item.cell_room;
-      return a;
+      return mergeItemLiveFields(item, isObj(a) ? a : {});
     }
     if (meta.type === 3) {
       var raw = item.aweme;
       if (typeof raw === "string") raw = toJSON(raw);
       var a3 = isObj(raw) ? raw : item;
-      if (isObj(a3) && a3 !== item && isObj(item.cell_room) && !isObj(a3.cell_room)) a3.cell_room = item.cell_room;
-      return isObj(a3) ? a3 : {};
+      return mergeItemLiveFields(item, isObj(a3) ? a3 : {});
     }
     if (meta.type === 4) {
       var a4 = item.aweme_info || item.aweme || {};
-      if (isObj(a4) && isObj(item.cell_room) && !isObj(a4.cell_room)) a4.cell_room = item.cell_room;
-      return isObj(a4) ? a4 : {};
+      return mergeItemLiveFields(item, isObj(a4) ? a4 : {});
     }
     return {};
   }
@@ -2076,9 +2193,12 @@
     ".basePlayerContainer.xgplayer-is-fullscreen.immersive-player-switch-on ", // 播放器自身的全屏状态类
     ":fullscreen .basePlayerContainer.immersive-player-switch-on " // 原生全屏元素（.slidelist）内的播放器
   ];
+  // 首屏 SSR DOM 守卫样式（供 STYLE_TWEAKS_CSS 注入，visibility:hidden 保留 slide 高度）
+  var FEED_DOM_GUARD_CSS = '[data-dy-rf-live="1"],[data-dy-rf-aigc="1"]{visibility:hidden !important;}';
   var STYLE_TWEAKS_CSS = (function () {
     var css = ".gear .semi-tooltip-wrapper{display:none !important;}" +
-      "[data-dy-rf-rest]{display:none !important;}";
+      "[data-dy-rf-rest]{display:none !important;}" +
+      FEED_DOM_GUARD_CSS;
     for (var i = 0; i < FS_CLEAR_PREFIXES.length; i++) {
       var p = FS_CLEAR_PREFIXES[i];
       // 隐藏底部控制条、视频信息层、提示/错误浮层（弹幕层 .danmu 不在此列，保持显示）
@@ -2343,6 +2463,136 @@
       restGuardInstalled = true;
       restGuardSchedule();
       try { doc.addEventListener("DOMContentLoaded", restGuardSchedule, { once: true }); } catch (e) {}
+    } catch (e) {}
+  }
+
+  /* =======================================================================
+   * 4.4b 首屏 SSR 卡片守卫（v2.11.2）
+   *
+   * 推荐页首次进入的视频由页面 SSR（__pace_f / RENDER_DATA）内嵌，不经 XHR/fetch，
+   * 因此接口层过滤器看不到首屏的直播卡片与 AI 声明视频。这里用与 restGuard 同款轻量
+   * MutationObserver 只识别两类高置信卡片：
+   *   1) 直播：[data-e2e="feed-live"] / LivePlayer_Preview，或「直播中」角标 +「进入直播间」文案
+   *   2) AI：明确的「作者声明：内容由 AI 生成」等声明横幅
+   * 命中后只给卡片打 data-dy-rf-live / data-dy-rf-aigc 并暂停其 video（visibility:hidden
+   * 保留布局高度，避免竖排轮播 translateY 错位），绝不派发合成滚轮/按键切视频。
+   * 用户主页与关闭过滤器时完全不启用，避免恢复慢加载。
+   * ===================================================================== */
+  var AI_DECL_DOM_RE = /作者(?:声明|提示)[：:]\s*[^。！]{0,20}(?:内容(?:由|为)\s*AI\s*(?:技术)?(?:生成|制作|合成)|本视频(?:由|为)\s*AI)|疑似使用\s*了?\s*AI\s*生成/;
+  var LIVE_BADGE_RE = /^(?:直播中|正在直播|直播进行中)$/;
+  var LIVE_ENTRY_RE = /进入直播间|去直播间|看直播/;
+  function feedDomGuardOptions() {
+    try {
+      if (!filterEnabled()) return { live: false, aigc: false };
+      var p = (win.location && win.location.pathname) || "";
+      if (p.indexOf("/user/") === 0 || p.indexOf("/profile") === 0) return { live: false, aigc: false };
+      var rules = getRules();
+      var on = { live: false, aigc: false };
+      for (var i = 0; i < rules.length; i++) {
+        var r = rules[i];
+        if (!r || r.enable === false) continue;
+        var id = r.uuid || r.name || "";
+        if (id === "rule-live") on.live = true;
+        if (id === "rule-aigc-field" || id === "rule-aigc-text") on.aigc = true;
+      }
+      return on;
+    } catch (e) { return { live: false, aigc: false }; }
+  }
+  function feedDomShortText(node) {
+    return ((node && node.textContent) || "").replace(/\s+/g, " ").trim();
+  }
+  function feedDomVisible(node) {
+    try { if (node.getClientRects) return node.getClientRects().length > 0; } catch (e) {}
+    return true;
+  }
+  function feedDomMark(node, kind, text) {
+    if (!node || node.nodeType !== 1) return false;
+    try {
+      if (node.hasAttribute && (node.hasAttribute("data-dy-rf-live") || node.hasAttribute("data-dy-rf-aigc"))) return false;
+      var attr = kind === "live" ? "data-dy-rf-live" : "data-dy-rf-aigc";
+      node.setAttribute(attr, "1");
+      var vs = node.querySelectorAll ? node.querySelectorAll("video") : [];
+      for (var i = 0; i < vs.length; i++) { try { if (vs[i].pause) vs[i].pause(); } catch (e) {} }
+      log("DOM 守卫：隐藏" + (kind === "live" ? "直播卡片" : "AI 声明视频") + "（" + String(text || "").slice(0, 40) + "）");
+      return true;
+    } catch (e) { return false; }
+  }
+  function feedDomIsLiveCard(card) {
+    if (!card) return false;
+    try {
+      if (card.matches && card.matches('[data-e2e="feed-live"]')) return true;
+      if (card.querySelector && (card.querySelector('[data-e2e="feed-live"]') || card.querySelector('[class*="LivePlayer_Preview"]'))) return true;
+      var nodes = card.querySelectorAll ? card.querySelectorAll("span,div,button,a") : [];
+      var badge = false, entry = false;
+      for (var i = 0; i < nodes.length && i < 120; i++) {
+        var n = nodes[i];
+        if (!feedDomVisible(n)) continue;
+        var t = feedDomShortText(n);
+        if (!t || t.length > 40) continue;
+        if (LIVE_BADGE_RE.test(t)) badge = true;
+        if (LIVE_ENTRY_RE.test(t)) entry = true;
+        if (badge && entry) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function feedDomIsAigcCard(card) {
+    if (!card) return false;
+    try {
+      var nodes = card.querySelectorAll ? card.querySelectorAll("span,div,p") : [];
+      for (var i = 0; i < nodes.length && i < 120; i++) {
+        var n = nodes[i];
+        if (n.querySelector && n.querySelector("video")) continue;
+        var t = feedDomShortText(n);
+        if (!t || t.length > 120 || !feedDomVisible(n)) continue;
+        if (AI_DECL_DOM_RE.test(t)) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function feedDomGuardScan() {
+    try {
+      if (!doc.body) return;
+      var opt = feedDomGuardOptions();
+      if (!opt.live && !opt.aigc) return;
+      var sel = (opt.live ? '[data-e2e="feed-live"],[class*="LivePlayer_Preview"],' : "") +
+        '[data-e2e="recommend-item"],[data-e2e="feed-item"],[data-e2e*="feed-card"],.dySwiperSlide';
+      var cards = doc.querySelectorAll ? doc.querySelectorAll(sel) : [];
+      for (var k = 0; k < cards.length && k < 24; k++) {
+        var card = cards[k];
+        if (!card || card.nodeType !== 1) continue;
+        if (card.hasAttribute && (card.hasAttribute("data-dy-rf-live") || card.hasAttribute("data-dy-rf-aigc"))) continue;
+        if (card.closest && card.closest("[data-dy-rf-live],[data-dy-rf-aigc],#dy-rf-mask,#dy-rf-panel")) continue;
+        if (opt.live && feedDomIsLiveCard(card)) { feedDomMark(card, "live", "直播中"); continue; }
+        if (opt.aigc && feedDomIsAigcCard(card)) feedDomMark(card, "aigc", "作者声明：内容由 AI 生成");
+      }
+    } catch (e) {}
+  }
+  var feedDomGuardInstalled = false;
+  var feedDomGuardTimer = null;
+  function feedDomGuardSchedule() {
+    if (feedDomGuardTimer) return;
+    feedDomGuardTimer = setTimeout(function () { feedDomGuardTimer = null; feedDomGuardScan(); }, 150);
+  }
+  function installFeedDomGuard() {
+    try {
+      if (feedDomGuardInstalled) return;
+      var MO = win.MutationObserver || win.WebKitMutationObserver;
+      if (typeof MO !== "function") return;
+      var root = doc.documentElement;
+      if (!root) { setTimeout(installFeedDomGuard, 30); return; }
+      var ob = new MO(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var m = muts[i];
+          if (m.type === "childList" && m.addedNodes && m.addedNodes.length) { feedDomGuardSchedule(); return; }
+        }
+      });
+      ob.observe(root, { childList: true, subtree: true });
+      feedDomGuardInstalled = true;
+      feedDomGuardSchedule();
+      // 规则远程同步可能晚于首屏渲染，3 秒轻量补扫一次（无新增节点时也能兜住）
+      setInterval(feedDomGuardSchedule, 3000);
+      try { doc.addEventListener("DOMContentLoaded", feedDomGuardSchedule, { once: true }); } catch (e) {}
     } catch (e) {}
   }
 
@@ -2742,7 +2992,8 @@
     "\n#dy-rf-chapter-toast .ct-btn.primary:hover{background:#FFA23A}" +
     "\n#dy-rf-chapter-toast .ct-btn.ghost{border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);" +
     "color:#F2F3F5;font-size:14px;line-height:1;padding:4px 7px;border-radius:4px}" +
-    "\n#dy-rf-chapter-toast.notice .ct-count,#dy-rf-chapter-toast.notice .ct-bar{display:none}";
+    "\n#dy-rf-chapter-toast.notice .ct-count,#dy-rf-chapter-toast.notice .ct-bar{display:none}" +
+    "\n#dy-rf-chapter-toast.in-panel{right:auto;bottom:88px;left:50%;transform:translateX(-50%)}";
   function ensureChapterToastStyle() {
     if (el("dy-rf-chapter-toast-style")) return;
     try {
@@ -2793,6 +3044,15 @@
     try {
       var t = el("dy-rf-chapter-toast");
       if (!t || t.className.indexOf("show") === -1) return;
+      // 设置面板打开时交给 .in-panel 样式（水平居中、贴在面板下部），不按视频坐标计算
+      if (el("dy-rf-panel")) {
+        t.style.left = "";
+        t.style.top = "";
+        t.style.right = "";
+        t.style.bottom = "";
+        t.style.maxWidth = "";
+        return;
+      }
       var r = chapterToastAnchorRect(chapterToastVideo || activeVideoEl());
       if (!r) return;
       var t = el("dy-rf-chapter-toast");
@@ -2846,7 +3106,8 @@
       acts.appendChild(closeBtn);
       t.appendChild(body);
       t.appendChild(acts);
-      t.className = "notice show";
+      t.className = el("dy-rf-panel") ? "notice show in-panel" : "notice show";
+      if (el("dy-rf-panel")) { var bodyEl = doc.body || doc.documentElement; if (bodyEl && bodyEl.appendChild) bodyEl.appendChild(t); }
       positionChapterToast();
       if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
       chapterToastPosTimer = setInterval(positionChapterToast, 300);
@@ -3005,7 +3266,8 @@
       t.appendChild(body);
       t.appendChild(acts);
       t.setAttribute("aria-live", "polite");
-      t.className = mode + " show";
+      t.className = el("dy-rf-panel") ? mode + " show in-panel" : mode + " show";
+      if (el("dy-rf-panel")) { var bodyEl = doc.body || doc.documentElement; if (bodyEl && bodyEl.appendChild) bodyEl.appendChild(t); }
       positionChapterToast();
       if (chapterToastPosTimer) clearInterval(chapterToastPosTimer);
       chapterToastPosTimer = setInterval(positionChapterToast, 300);
@@ -3457,7 +3719,8 @@
   // v2.3.7：toast 样式必须独立于设置面板注入：面板没打开过时 toast 若没有样式，会以 position:static 的块挂在 body 末尾
   // （视口下方约 20px），把页面可滚动高度撑大，首页 feed 一滚动整列内容就上移、弹幕被头部遮住。
   var TOAST_CSS = "#dy-rf-toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1f2329;color:#fff;padding:9px 18px;border-radius:6px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none;opacity:0;transition:opacity .18s;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif}" +
-    "\n#dy-rf-toast.show{opacity:1}";
+    "\n#dy-rf-toast.show{opacity:1}" +
+    "\n#dy-rf-toast.in-panel{top:auto;bottom:88px}";
   function ensureToastStyle() {
     if (el("dy-rf-toast-style")) return;
     var s = doc.createElement("style");
@@ -3744,7 +4007,14 @@
       (doc.body || doc.documentElement).appendChild(t);
     }
     t.textContent = msg;
-    t.className = "show";
+    if (el("dy-rf-panel")) {
+      t.className = "show in-panel";
+      // 重新挂到 body 末尾，保证层级在 #dy-rf-mask 遮罩之上
+      var body = doc.body || doc.documentElement;
+      if (body && body.appendChild) body.appendChild(t);
+    } else {
+      t.className = "show";
+    }
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.className = ""; }, 2400);
   }
@@ -5346,6 +5616,7 @@
       installStyleTweaks();
       installFsFill();
       installRestGuard();
+      installFeedDomGuard();
       installFetchHook();
       installXHRHook();
       GM_registerMenuCommand("抖音优化：设置", function () { openPanel(); });
@@ -5457,6 +5728,18 @@
       fsFillSync: fsFillSync,
       fsHideSync: fsHideSync,
       restGuardScan: restGuardScan,
+      feedDomGuardScan: feedDomGuardScan,
+      feedDomGuardOptions: feedDomGuardOptions,
+      feedDomMark: feedDomMark,
+      feedDomIsLiveCard: feedDomIsLiveCard,
+      feedDomIsAigcCard: feedDomIsAigcCard,
+      AI_DECL_DOM_RE: AI_DECL_DOM_RE,
+      LIVE_BADGE_RE: LIVE_BADGE_RE,
+      LIVE_ENTRY_RE: LIVE_ENTRY_RE,
+      CHAPTER_TOAST_CSS: CHAPTER_TOAST_CSS,
+      positionChapterToast: positionChapterToast,
+      showChapterSkipToast: showChapterSkipToast,
+      showChapterNotice: showChapterNotice,
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,
       syncRulesNow: syncRulesNow,

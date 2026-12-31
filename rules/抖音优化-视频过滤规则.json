@@ -170,7 +170,7 @@
       "ruleName": "isLive",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "推荐流直播间卡片：cell_room 结构、aweme_type=101、live_reason 或 live_info 任一命中"
+      "remarks": "推荐流直播间卡片：cell_room / cellRoom / cell_room_info（对象、JSON 字符串或嵌套 rawdata）、aweme_type=101（含字符串）、live_reason / is_live / rid+live_status / live_info / live_room / webcast_room / room_info / author.room_data 任一命中；首屏 SSR 直播卡片另由 DOM 守卫隐藏"
     }
   },
   {
@@ -227,7 +227,7 @@
       "ruleName": "isAigc",
       "ruleValue": "true",
       "isFunctionHandler": false,
-      "remarks": "接口结构化字段：is_aigc_media / is_aigc / 非空 aigc_info / aigc_type>0（含 video 内）/ video_control.download_info.fail_info.reason=aigc_forbidden / fail_info.msg 或 risk_infos.content 含「内容由 AI 生成」声明，任一命中"
+      "remarks": "接口结构化字段：is_aigc_media / is_aigc / author_artificial_label / aigc_clip / 非空 aigc_info / aigc_type>0（含 video 内）/ video_control.download_info.fail_info.reason=aigc_forbidden / fail_info.msg 或 risk_infos.content / declaration_info / ai_generation_info 等声明字段含「内容由 AI 生成」声明，任一命中"
     },
     "dynamicData": []
   },
@@ -247,9 +247,9 @@
         "seriesName",
         "riskInfoContent"
       ],
-      "ruleValue": "作者声明[：:][ ]*内容由[ ]*AI[ ]*生成|内容由[ ]*AI[ ]*生成|AI[ ]*生成|AI[ ]*创作|AI[ ]*制作|AIGC|疑似AI|人工智能生成|AI[ ]*配音|AI[ ]*绘画|AI[ ]*换脸|数字人|虚拟主播|AI[ ]*教程",
+      "ruleValue": "作者声明[：:][ ]*内容由[ ]*AI[ ]*生成|内容(由|为)[ ]*AI[ ]*(技术)?[ ]*(生成|制作|合成)|AI[ ]*生成|AI[ ]*创作|AI[ ]*制作|AIGC|疑似AI|疑似使用[ ]*了?[ ]*AI|人工智能生成|AI[ ]*配音|AI[ ]*绘画|AI[ ]*换脸|数字人|虚拟主播|AI[ ]*教程",
       "isFunctionHandler": false,
-      "remarks": "AIGC 声明横幅（作者声明：内容由 AI 生成，含 risk_infos.content 字段）、AI 生成类话题/标签及 AI配音/数字人 等标记命中即过滤（兼容「AI 生成」带空格写法）"
+      "remarks": "AIGC 声明横幅（作者声明：内容由 AI 生成，含 risk_infos.content/declaration_info/ai_generation_info 字段）、平台「内容为AI技术制作/疑似使用了AI生成技术」提示、AI 生成类话题/标签及 AI配音/数字人 等标记命中即过滤（兼容「AI 生成」带空格写法）"
     },
     "dynamicData": []
   },

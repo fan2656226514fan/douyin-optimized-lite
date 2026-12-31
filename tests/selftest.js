@@ -9,13 +9,16 @@ const code = fs.readFileSync(scriptPath, "utf8");
 let API = null;
 const store = {};
 
+const domById = {};
+
 const doc = {
   readyState: "complete",
   head: { appendChild() {} },
   documentElement: { appendChild() {} },
-  body: { appendChild() {}, removeChild() {} },
+  body: { appendChild(c) { if (c && c.id) domById[c.id] = c; return c; }, removeChild() {}, children: [] },
   addEventListener() {},
-  getElementById() { return null; },
+  getElementById(id) { return domById[id] || null; },
+  querySelectorAll() { return []; },
   createElement() {
     return {
       style: {},
@@ -23,6 +26,8 @@ const doc = {
       addEventListener() {},
       click() {},
       setAttribute(k, v) { this.attrs = this.attrs || {}; this.attrs[k] = v; },
+      getAttribute(k) { return this.attrs ? this.attrs[k] : null; },
+      hasAttribute(k) { return !!(this.attrs && Object.prototype.hasOwnProperty.call(this.attrs, k)); },
       appendChild(c) { this.children.push(c); return c; },
       removeChild() {}
     };
@@ -284,16 +289,27 @@ async function runV2Tests() {
   const rfn = API.processResponseSync({ scope: "xhr-tab", type: 1 }, JSON.stringify({ aweme_list: [{ aweme_id: "b", desc: "电影解说", author: { nickname: "影视君" } }, { aweme_id: "g", desc: "美食", author: { nickname: "厨师" } }] }), [fnRuleExpr]);
   ok("函数规则驱动响应过滤", rfn.removed === 1 && JSON.parse(rfn.text).aweme_list[0].aweme_id === "g", rfn);
 
-  // 字段判定增强
-  ok("isProduct: anchor_info.type=2", API.parseAwemeInfo({ anchor_info: { type: 2 } }).isProduct === true);
+  // 字段判定增强（P0-1 / P0-2 实测样本）
+  ok("isProduct: anchor_info.type=2 是 POI 门店锚点，不误杀", API.parseAwemeInfo({ anchor_info: { type: 2, title: "西湖", extra: JSON.stringify({ poi_id: "6601" }) } }).isProduct === false);
+  ok("isProduct: anchor_info.type=3 商品卡命中", API.parseAwemeInfo({ anchor_info: { type: 3, title: "同款好物" } }).isProduct === true);
+  ok("isProduct: anchor_info.type=33 商品卡命中", API.parseAwemeInfo({ anchor_info: { type: 33 } }).isProduct === true);
   ok("isProduct: anchor_info.extra 含 product_id", API.parseAwemeInfo({ anchor_info: { type: 1, extra: JSON.stringify({ product_id: "123" }) } }).isProduct === true);
-  ok("isProduct: commerce_info", API.parseAwemeInfo({ commerce_info: { a: 1 } }).isProduct === true);
+  ok("isProduct: commerce_info 白名单字段命中", API.parseAwemeInfo({ commerce_info: { is_ad: true } }).isProduct === true);
   ok("isProduct: commerce_info 全空壳不算(真实接口形态)", API.parseAwemeInfo({ commerce_info: { ad_auth_status: null, with_comment_filter_words: null, avoid_global_pendant: null, ad_auth_target_type: null } }).isProduct === false);
+  ok("isProduct: commerce_info {is_ad:false,has_goods:0,show_type:1} 不误杀", API.parseAwemeInfo({ commerce_info: { is_ad: false, has_goods: 0, head_image_list: null, show_type: 1 } }).isProduct === false);
   ok("isProduct: anchor 游戏锚点 type=13017 不误杀", API.parseAwemeInfo({ anchor_info: { type: 13017, title: "和平精英", title_tag: "游戏" } }).isProduct === false);
   ok("isProduct: promotions 数组", API.parseAwemeInfo({ promotions: [{ x: 1 }] }).isProduct === true);
+  ok("isProduct: simple_promotions JSON 字符串", API.parseAwemeInfo({ simple_promotions: JSON.stringify([{ promotion_id: "77" }]) }).isProduct === true);
+  ok("isProduct: is_star_atlas=1 星图商单", API.parseAwemeInfo({ is_star_atlas: 1 }).isProduct === true);
+  ok("isProduct: anchors 数组含 ec_shop_id", API.parseAwemeInfo({ anchors: [{ type: 0, extra: { ec_shop_id: "9" } }] }).isProduct === true);
   ok("普通视频不是 isProduct", API.parseAwemeInfo({ desc: "美食", anchor_info: { type: 1, extra: "{}" } }).isProduct === false);
   ok("isAds: ad_info.ad_id", API.parseAwemeInfo({ ad_info: { ad_id: 1 } }).isAds === true);
   ok("isAds: brand_ad 对象", API.parseAwemeInfo({ web_raw_data: JSON.stringify({ brand_ad: { is_ad: true } }) }).isAds === true);
+  ok("isAds: is_ad=1 数值命中", API.parseAwemeInfo({ is_ad: 1 }).isAds === true);
+  ok("isAds: raw_ad_data='0' 不误杀", API.parseAwemeInfo({ raw_ad_data: "0" }).isAds === false);
+  ok("isAds: raw_ad_data='{}' 不误杀", API.parseAwemeInfo({ raw_ad_data: "{}" }).isAds === false);
+  ok("isAds: raw_ad_data 非空 JSON 命中", API.parseAwemeInfo({ raw_ad_data: '{"creative_id":5}' }).isAds === true);
+  ok("isAds: ad_info.is_ad=true 命中", API.parseAwemeInfo({ ad_info: { is_ad: true } }).isAds === true);
   ok("isAigc: aigc_type>0", API.parseAwemeInfo({ aigc_type: 1 }).isAigc === true);
   ok("isAigc: is_aigc", API.parseAwemeInfo({ is_aigc: true }).isAigc === true);
   ok("isAigc 普通视频为 false", API.parseAwemeInfo({ desc: "x" }).isAigc === false);
@@ -717,5 +733,121 @@ async function runV2Tests() {
 
   // ---- v2.3.8：自动画质切换/降级不再弹页面提示（原 toast 弹在顶部搜索框位置） ----
   ok("v2.3.8：自动画质切换/降级不再弹 toast（日志与面板状态保留）", !code.includes('showToast("已自动切换到') && !code.includes('showToast("高画质加载超时') && code.includes('自动画质：当前视频最高可用 " + (def ? def.gearName : best) + "，已切换"') && code.includes('自动画质：高画质加载卡住 " + Math.round(stalledMs / 1000)'));
+
+  // ---- v2.11.2：AI 声明字段与文本扩展 / P1-4 aigc_info 空壳 ----
+  section("v2.11.2 AI 声明与空壳判定");
+  ok("isAigc: risk_infos 为数组含作者声明", API.parseAwemeInfo({ risk_infos: [{ type: 44, content: "作者声明：内容由 AI 生成" }] }).isAigc === true);
+  ok("isAigc: declaration_info 含声明文本且 riskInfoContent 带出", (function () {
+    var d = API.parseAwemeInfo({ declaration_info: { text: "作者声明：内容由 AI 生成" } });
+    return d.isAigc === true && d.riskInfoContent === "作者声明：内容由 AI 生成";
+  })());
+  ok("isAigc: ai_generation_info / aweme_label 含声明文本", API.parseAwemeInfo({ ai_generation_info: { content: "内容由AI生成" } }).isAigc === true && API.parseAwemeInfo({ aweme_label: { text: "疑似使用了 AI 生成技术" } }).isAigc === true);
+  ok("isAigc: author_artificial_label / aigc_clip / video.aigc_clip / is_aigc='1'", API.parseAwemeInfo({ author_artificial_label: true }).isAigc === true && API.parseAwemeInfo({ aigc_clip: true }).isAigc === true && API.parseAwemeInfo({ video: { aigc_clip: true } }).isAigc === true && API.parseAwemeInfo({ is_aigc: "1" }).isAigc === true);
+  ok("isAigcDeclarationText: 平台「内容为AI技术制作」「疑似使用了AI生成技术」", API.isAigcDeclarationText("作者提示：内容为AI技术制作，虚构内容请谨慎甄别") === true && API.isAigcDeclarationText("疑似使用了AI生成技术，请谨慎甄别") === true && API.isAigcDeclarationText("作者声明：个人观点，仅供参考") === false);
+  ok("P1-4: aigc_info:{type:0} 空壳不误杀，{type:1} / {is_aigc:1} 命中", API.parseAwemeInfo({ aigc_info: { type: 0 } }).isAigc === false && API.parseAwemeInfo({ aigc_info: { type: 1 } }).isAigc === true && API.parseAwemeInfo({ aigc_info: { is_aigc: 1 } }).isAigc === true);
+  ok("规则文件 rule-aigc-text 命中新增声明文案", (function () {
+    var rule = rulesFile.find(function (r) { return r.uuid === "rule-aigc-text"; });
+    return !!rule && !!API.checkRulesSync([rule], API.parseAwemeInfo({ risk_infos: { content: "作者提示：内容为AI技术制作" } }), "xhr-tab");
+  })());
+
+  // ---- v2.11.2：直播字段补齐 / P0-5 空壳与非法 JSON 严格化 ----
+  section("v2.11.2 直播卡片判定");
+  ok("P0-5: cell_room 非法 JSON 字符串不误判直播", API.parseAwemeInfo({ cell_room: "not-json" }).isLive === false);
+  ok("P0-5: cell_room:'{}' / live_info:{} / cell_room_info:{} 空壳不误判", API.parseAwemeInfo({ cell_room: "{}" }).isLive === false && API.parseAwemeInfo({ live_info: {} }).isLive === false && API.parseAwemeInfo({ cell_room_info: {} }).isLive === false);
+  ok("isLive: cellRoom 驼峰对象 / cell_room JSON 字符串含 rawdata", API.parseAwemeInfo({ cellRoom: { rawdata: JSON.stringify({ title: "直播间" }) } }).isLive === true && API.parseAwemeInfo({ cell_room: JSON.stringify({ rawdata: JSON.stringify({ title: "直播间" }) }) }).isLive === true);
+  ok("isLive: is_live=1 / rid+live_status / room_id / author.room_id+live_status=1", API.parseAwemeInfo({ is_live: 1 }).isLive === true && API.parseAwemeInfo({ rid: "r1", live_status: 2 }).isLive === true && API.parseAwemeInfo({ room_id: "999" }).isLive === true && API.parseAwemeInfo({ author: { room_id: "888", live_status: 1 } }).isLive === true && API.parseAwemeInfo({ author: { live_status: 1 } }).isLive === false);
+  ok("isLive: live_room / webcast_room / room_info / live_sort_info / author.room_data 命中", API.parseAwemeInfo({ live_room: { id: 1 } }).isLive === true && API.parseAwemeInfo({ webcast_room: { id: 1 } }).isLive === true && API.parseAwemeInfo({ room_info: { id: 1 } }).isLive === true && API.parseAwemeInfo({ live_sort_info: { sort: 1 } }).isLive === true && API.parseAwemeInfo({ author: { room_data: { id: 1 } } }).isLive === true);
+  ok("isLive: 普通带「直播」文案短视频与 live_status:0 不误杀", API.parseAwemeInfo({ desc: "直播中，点击或按↓进入直播间" }).isLive === false && API.parseAwemeInfo({ live_status: 0 }).isLive === false);
+  ok("isLive: module/feed item.cellRoom 合并识别", (function () {
+    var raw = JSON.stringify({ cards: [{ aweme: { aweme_id: "ML1", desc: "普通" }, cellRoom: { rawdata: JSON.stringify({ title: "直播间" }) } }, { aweme: { aweme_id: "V2", desc: "视频" } }] });
+    var res = API.processResponseSync({ scope: "xhr-module", type: 3 }, raw, [liveRule]);
+    return res.removed === 1 && JSON.parse(res.text).cards.length === 1;
+  })());
+
+  // ---- v2.11.2：首屏 SSR DOM 守卫 ----
+  section("v2.11.2 首屏 SSR DOM 守卫");
+  ok("DOM 守卫 CSS 使用 visibility:hidden 保留 slide 高度", API.STYLE_TWEAKS_CSS.includes('[data-dy-rf-live="1"],[data-dy-rf-aigc="1"]{visibility:hidden !important;}'));
+  ok("DOM 守卫正则：AI 声明与直播角标/入口精确识别", API.AI_DECL_DOM_RE.test("作者声明：内容由 AI 生成") && API.AI_DECL_DOM_RE.test("作者提示：内容为AI技术制作，虚构内容请谨慎甄别") && !API.AI_DECL_DOM_RE.test("作者声明：个人观点，仅供参考") && API.LIVE_BADGE_RE.test("直播中") && API.LIVE_ENTRY_RE.test("点击或按↓进入直播间"));
+  (function () {
+    var prevRules = store[API.KEY.rules];
+    var prevPath = win.location.pathname;
+    API.saveRules([{ enable: true, uuid: "rule-live" }, { enable: true, uuid: "rule-aigc-field" }]);
+    ok("DOM 守卫选项：推荐页启用 live/aigc", API.feedDomGuardOptions().live === true && API.feedDomGuardOptions().aigc === true);
+    win.location.pathname = "/user/123";
+    ok("DOM 守卫选项：用户主页不启用", API.feedDomGuardOptions().live === false && API.feedDomGuardOptions().aigc === false);
+    win.location.pathname = prevPath;
+    API.saveRules(prevRules || []);
+  })();
+  (function () {
+    function mk(tag, text, attrs, kids) {
+      return {
+        nodeType: 1, tagName: tag, textContent: text || "", attrs: attrs || {}, children: kids || [],
+        matches(sel) { return sel.indexOf('data-e2e="feed-live"') !== -1 && this.attrs["data-e2e"] === "feed-live"; },
+        querySelector(sel) {
+          if (sel.indexOf("feed-live") !== -1) return this.children.find(function (c) { return c.attrs && c.attrs["data-e2e"] === "feed-live"; }) || null;
+          if (sel.indexOf("LivePlayer_Preview") !== -1) return this.children.find(function (c) { return c.className && c.className.indexOf("LivePlayer_Preview") !== -1; }) || null;
+          return null;
+        },
+        querySelectorAll(sel) {
+          var tags = sel.split(",").map(function (s) { return s.trim().toLowerCase(); });
+          return this.children.filter(function (c) { return tags.indexOf((c.tagName || "").toLowerCase()) !== -1; });
+        },
+        getAttribute(k) { return this.attrs[k]; },
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getClientRects() { return [{ width: 10, height: 10 }]; },
+        closest() { return null; }
+      };
+    }
+    var liveCard = mk("DIV", "", { "data-e2e": "feed-live" }, [
+      mk("DIV", "直播中", { tagName: "div" }),
+      mk("DIV", "点击或按↓进入直播间"),
+      Object.assign(mk("VIDEO"), { pause() { this.paused = true; } })
+    ]);
+    var aigcCard = mk("DIV", "", { "data-e2e": "recommend-item" }, [
+      mk("SPAN", "作者声明：内容由 AI 生成"),
+      Object.assign(mk("VIDEO"), { pause() { this.paused = true; } })
+    ]);
+    var normalCard = mk("DIV", "", { "data-e2e": "recommend-item" }, [mk("SPAN", "今天去公园玩了")]);
+    ok("DOM 守卫：直播卡片识别与打标暂停视频", API.feedDomIsLiveCard(liveCard) === true && API.feedDomMark(liveCard, "live", "直播中") === true && liveCard.attrs["data-dy-rf-live"] === "1" && liveCard.children[2].paused === true);
+    ok("DOM 守卫：AI 声明卡片识别与打标暂停视频", API.feedDomIsAigcCard(aigcCard) === true && API.feedDomMark(aigcCard, "aigc", "作者声明：内容由 AI 生成") === true && aigcCard.attrs["data-dy-rf-aigc"] === "1" && aigcCard.children[1].paused === true);
+    ok("DOM 守卫：普通卡片不识别不打标", API.feedDomIsLiveCard(normalCard) === false && API.feedDomIsAigcCard(normalCard) === false && !normalCard.attrs["data-dy-rf-live"] && !normalCard.attrs["data-dy-rf-aigc"]);
+    ok("DOM 守卫：重复打标幂等", API.feedDomMark(liveCard, "live", "直播中") === false);
+    ok("DOM 守卫：feedDomGuardScan 空 DOM 安全返回", (function () { API.feedDomGuardScan(); return true; })());
+  })();
+
+  // ---- v2.11.2：设置面板打开时提示框归属与居中置底 ----
+  section("v2.11.2 弹窗内提示框定位");
+  ok("TOAST_CSS / CHAPTER_TOAST_CSS 含 .in-panel 居中置底规则", API.TOAST_CSS.includes("#dy-rf-toast.in-panel{top:auto;bottom:88px}") && API.CHAPTER_TOAST_CSS.includes("#dy-rf-chapter-toast.in-panel{right:auto;bottom:88px;left:50%;transform:translateX(-50%)}"));
+  (function () {
+    var appends = 0, origAppend = doc.body.appendChild;
+    doc.body.appendChild = function (c) { appends++; return origAppend(c); };
+    API.showToast("面板外提示");
+    var outside = domById["dy-rf-toast"];
+    var outsideOk = outside.className === "show";
+    var outsideAppends = appends;
+    domById["dy-rf-panel"] = { id: "dy-rf-panel" };
+    API.showToast("面板内提示");
+    var insideOk = outside.className === "show in-panel" && appends === outsideAppends + 1;
+    delete domById["dy-rf-panel"];
+    API.showToast("恢复顶部提示");
+    var restoredOk = outside.className === "show";
+    doc.body.appendChild = origAppend;
+    ok("showToast：面板外 show / 面板内 show in-panel 且重挂 body 末尾 / 关闭恢复", outsideOk && insideOk && restoredOk);
+  })();
+  (function () {
+    domById["dy-rf-panel"] = { id: "dy-rf-panel" };
+    API.showChapterNotice("已撤销 · 仅提示", 1000);
+    var ct = domById["dy-rf-chapter-toast"];
+    var noticeOk = !!ct && ct.className === "notice show in-panel" && ct.style.left === "" && ct.style.top === "";
+    API.showChapterSkipToast(null, "k:0", 1, "skipped", 2, { id: "k", start: 0, end: 2000 });
+    var skipOk = ct.className === "skipped show in-panel" && ct.style.left === "" && ct.style.right === "" && ct.style.bottom === "";
+    API.positionChapterToast();
+    var posOk = ct.style.left === "" && ct.style.top === "";
+    delete domById["dy-rf-panel"];
+    API.hideChapterToast();
+    ok("章节提示框：面板内 notice/skipped 带 in-panel 且不清算视频坐标", noticeOk && skipOk && posOk);
+  })();
+  ok("代码约束：showToast/showChapterSkipToast/showChapterNotice/positionChapterToast 均按 el(\"dy-rf-panel\") 切换", /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.className = "show in-panel";/.test(code) && code.includes('t.className = el("dy-rf-panel") ? "notice show in-panel" : "notice show";') && code.includes('t.className = el("dy-rf-panel") ? mode + " show in-panel" : mode + " show";') && /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.style\.left = "";/.test(code));
 
 }
