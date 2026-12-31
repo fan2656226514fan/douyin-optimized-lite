@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.4.6
+// @version      2.4.7
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,9 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.4.7（跳过提示移到屏幕下方）：
+ *   - 「已跳过营销章节 [撤销跳过]」提示框改为底部居中（bottom:28px），撤销按钮加大并加边框底色，方便点击。
  *
  * v2.4.6（跳过提醒加「撤销跳过」）：
  *   - 跳过营销章节的提示框现在是「已跳过营销章节 [撤销跳过]」，显示 5 秒；点撤销会回到跳过前
@@ -232,7 +235,7 @@
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.4.6"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.4.7"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2310,10 +2313,10 @@
   }
 
   var CHAPTER_TOAST_CSS =
-    "#dy-rf-chapter-toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:12px;background:#1f2329;color:#fff;padding:9px 14px;border-radius:6px;font:13px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:auto;opacity:0;transition:opacity .18s}" +
+    "#dy-rf-chapter-toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:14px;background:#1f2329;color:#fff;padding:10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:auto;opacity:0;transition:opacity .18s}" +
     "\n#dy-rf-chapter-toast.show{opacity:1}" +
-    "\n#dy-rf-chapter-toast button.undo{border:0;background:transparent;color:#4da3ff;cursor:pointer;font:inherit;padding:2px 4px;font-weight:600}" +
-    "\n#dy-rf-chapter-toast button.undo:hover{color:#79c0ff}";
+    "\n#dy-rf-chapter-toast button.undo{border:1px solid #4da3ff;background:rgba(77,163,255,.15);color:#6db7ff;cursor:pointer;font:inherit;padding:5px 12px;border-radius:5px;font-weight:600}" +
+    "\n#dy-rf-chapter-toast button.undo:hover{background:rgba(77,163,255,.28);color:#a8d6ff}";
   function ensureChapterToastStyle() {
     if (el("dy-rf-chapter-toast-style")) return;
     try {
