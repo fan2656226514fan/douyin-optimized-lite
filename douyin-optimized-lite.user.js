@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.10.1
+// @version      2.10.2
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,10 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.10.2（修复面板一直显示「等待画质菜单…」）：
+ *   - 自动画质最多等 8 秒，超时即放弃本视频并保持播放器默认（记一次日志），不再无限脉冲等待；
+ *   - 状态轨与设置面板区分「当前无播放视频（含网格页 blob 预览）」「未检测到菜单（保持默认）」「等待画质菜单…」三种状态。
  *
  * v2.10.1（去掉浅色主题）：
  *   - 设置面板固定深色（#191B21，与抖音深色播放器同源），移除浅色变量与顶栏浅/深切换开关；
@@ -312,7 +316,7 @@
     pendingRules: "dy-refactor-pending-rules" // 待确认的远程规则更新（差异预览）
   }
 
-  var SCRIPT_VERSION = "2.10.1"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.10.2"; // 面板标题版本号：发版时同步更新
 
   /** 设置面板固定深色（与抖音深色播放器同源），不再提供浅色主题 */
   function uiTheme() {
@@ -642,12 +646,22 @@
   var AUTO_MENU_WAIT = 450;          // 合成 hover 打开菜单后等菜单项渲染的时间
   var AUTO_SETTLE_MS = 2000;         // 当前视频稳定播放多久后才自动切画质（避开用户连续切换/转场瞬间）
   var NAV_IDLE_MS = 1500;            // 用户刚操作过（滚轮/方向键/点击）后多久内不自动切画质
+  var AUTO_MENU_TIMEOUT_MS = 8000;   // 超过 8 秒仍读不到画质菜单则放弃本视频，避免面板一直「等待画质菜单…」
   var autoClickSelf = false; // 脚本自己点画质菜单期间为 true（不把手动改写判定成用户操作）
   var lastUserNavAt = 0;     // 最近一次用户切换视频操作时间
-  var autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false, seenAt: 0 };
+  var autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false, seenAt: 0, unavailable: false };
 
   function resetAutoQualityState() {
-    autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false, seenAt: 0 };
+    autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false, seenAt: 0, unavailable: false };
+  }
+  /** 面板状态展示用：当前是否没有可参与自动画质的正片视频（网格页 blob 预览也算） */
+  function autoQualityNoVideo() {
+    try {
+      var v = activeVideoEl();
+      if (!v) return true;
+      var k = activeVideoKey(v);
+      return !k || k.indexOf("blob:") === 0;
+    } catch (e) { return true; }
   }
 
   /** 纯判定：从画质菜单文本列表中选最高档（忽略「智能」「极速」和带「登录」字样的项） */
@@ -916,6 +930,12 @@
       if (!st.seenAt) st.seenAt = nowTick;
       if (nowTick - st.seenAt < AUTO_SETTLE_MS) return;
       if (lastUserNavAt && nowTick - lastUserNavAt < NAV_IDLE_MS) return;
+      if (nowTick - st.seenAt > AUTO_MENU_TIMEOUT_MS) {
+        st.decided = true;
+        st.unavailable = true;
+        log("自动画质：超时未检测到画质菜单，保持播放器默认（" + key + "）");
+        return;
+      }
       var gear = activeGearEl();
       if (!gear) return;
       autoApplyBestGear(gear, key);
@@ -4719,6 +4739,12 @@
       var def = getQualityDefinition(autoQualityState.selected);
       qv.className = "tel-v num";
       qv.textContent = def ? def.gearName : "已切换";
+    } else if (autoQualityState.unavailable) {
+      qv.className = "tel-v num";
+      qv.textContent = "未检测到菜单";
+    } else if (autoQualityNoVideo()) {
+      qv.className = "tel-v num";
+      qv.textContent = "无播放视频";
     } else {
       qv.innerHTML = '<span class="pulse"><i></i><i></i><i></i></span> 等待画质菜单…';
       qv.className = "tel-v";
@@ -4819,6 +4845,10 @@
       status = '<span class="setting-status">' + esc(aDef.gearName) +
         (autoQualityState.fallback ? ' <span style="color:var(--accent-text)">（卡顿降级）</span>' : '') +
         (autoQualityState.userOverride ? ' <span>（本视频手动）</span>' : '') + '</span>';
+    } else if (autoQualityState.unavailable) {
+      status = '<span class="setting-status">未检测到画质菜单（保持播放器默认）</span>';
+    } else if (autoQualityNoVideo()) {
+      status = '<span class="setting-status">当前无播放视频</span>';
     } else {
       status = '<span class="setting-status"><span class="pulse"><i></i><i></i><i></i></span>等待画质菜单…</span>';
     }
@@ -4838,8 +4868,11 @@
     var previewTabs = [["countdown", "倒计时"], ["manual", "仅提示"], ["skipped", "已跳过"]].map(function (m) {
       return '<button class="' + (previewToastMode === m[0] ? "on" : "") + '" data-act="preview-ct" data-val="' + m[0] + '">' + m[1] + '</button>';
     }).join("");
-    var qualityLine = enabled ? (aDef ? "已切到最高可用档" + (autoQualityState.fallback ? "（高画质卡顿已降档）" : "") : "等待读取播放器画质菜单…")
-      : "默认不执行，画质完全交给播放器自己决定。";
+    var qualityLine = !enabled ? "默认不执行，画质完全交给播放器自己决定。"
+      : aDef ? "已切到最高可用档" + (autoQualityState.fallback ? "（高画质卡顿已降档）" : "")
+      : autoQualityState.unavailable ? "8 秒内未检测到画质菜单，本视频保持播放器默认。"
+      : autoQualityNoVideo() ? "当前页面无播放视频或仅为预览，无需等待。"
+      : "等待读取播放器画质菜单（最多 8 秒，超时后保持默认）。";
     var chapterLine = !chapOn ? "已关闭：不提示也不跳过营销章节。"
       : delay ? delay + " 秒内无操作才自动跳过，期间可立即跳过或不跳此视频。"
       : "仅提示不自动跳过，由你手动决定是否跳过。";
