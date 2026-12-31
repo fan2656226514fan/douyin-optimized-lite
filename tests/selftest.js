@@ -478,6 +478,10 @@ async function runV2Tests() {
   ok("撤销跳过回到跳过前位置", Math.abs(fvUndo.currentTime - 20.5) < 0.01, fvUndo.currentTime);
   API.chapterCheckVideo(fvUndo);
   ok("撤销后 60s 内不重复跳过同一章节", Math.abs(fvUndo.currentTime - 20.5) < 0.01, fvUndo.currentTime);
+  const segs9001 = API.chapterComputeSegments(API.chapterRecords["9001"], 60000);
+  ok("进度条广告段百分比正确（20-35s / 60s）", segs9001.length === 1 && Math.abs(segs9001[0].left - 33.333) < 0.01 && Math.abs(segs9001[0].width - 25) < 0.01, segs9001);
+  const segs9002 = API.chapterComputeSegments(API.chapterRecords["9002"], 60000);
+  ok("末章广告段延伸到进度条结尾", segs9002.length === 1 && Math.abs(segs9002[0].left - 33.333) < 0.01 && Math.abs(segs9002[0].width - 66.667) < 0.01, segs9002);
   // 过滤路径：只遍历列表里的 aweme 提取章节（不做整棵 JSON 树扫描）
   const listPayload = { aweme_list: [{ aweme_id: "9005", duration: 30000, desc: "正常视频", chapter_list: [{ timestamp: 0 }, { timestamp: 12000 }], chapter_data: JSON.stringify({ ad_chapter_index_list: [1] }) }] };
   API.collectChaptersFromList(tabMeta, listPayload);

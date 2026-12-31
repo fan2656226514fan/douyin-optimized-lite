@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.4.7
+// @version      2.4.8
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,11 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.4.8（在视频进度条标出广告时间段）：
+ *   - 找到当前播放器的 .xgplayer-progress 轨道，按 aweme 章节数据的营销区间注入橙色小段（百分比定位，
+ *     pointer-events:none 不影响拖拽进度条）；视频切换/关闭「跳过营销章节」时自动更新/清除。
+ *   - 进度条结构与区间百分比换算已自测；只标精确匹配到的当前视频章节，不会把别的视频区间画上来。
  *
  * v2.4.7（跳过提示移到屏幕下方）：
  *   - 「已跳过营销章节 [撤销跳过]」提示框改为底部居中（bottom:28px），撤销按钮加大并加边框底色，方便点击。
@@ -235,7 +240,7 @@
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.4.7"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.4.8"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（默认关闭：切画质会让播放器重载流，点进视频可能出现加载圈；需要时在设置面板开启） */
   function isQualityAutoEnabled() {
@@ -2045,6 +2050,7 @@
   var chapterUndoneKeys = {}; // 用户点「撤销跳过」后，该视频+章节在 60s 内不再自动重跳
   var chapterToastTimer = null;
   var chapterUndoAction = null;
+  var chapterBarCache = typeof WeakMap === "function" ? new WeakMap() : null;
   var chapterVideoCache = typeof WeakMap === "function" ? new WeakMap() : null;
   var chapterAttachedFallback = [];
 
@@ -2426,14 +2432,82 @@
     if (v.paused === false) chapterCheckVideo(v);
   }
 
+  /** 把章节时间区间（毫秒）换算成进度条百分比段；纯计算便于自测 */
+  function chapterComputeSegments(rec, totalMs) {
+    var out = [];
+    if (!rec || !rec.ranges || !totalMs || totalMs <= 0) return out;
+    for (var i = 0; i < rec.ranges.length; i++) {
+      var r = rec.ranges[i];
+      var end = r.end;
+      if (end === null) {
+        var durMs = chapterNum(rec.duration);
+        end = durMs !== null && durMs > 0 ? durMs : totalMs;
+      }
+      if (!(end > r.start)) continue;
+      var left = Math.max(0, Math.min(100, r.start / totalMs * 100));
+      var width = Math.max(0, Math.min(100 - left, (end - r.start) / totalMs * 100));
+      if (width > 0) out.push({ left: left, width: width, start: r.start, end: end });
+    }
+    return out;
+  }
+
+  /** 在播放器进度条上用橙色小段标出当前视频的营销章节时间段（不改播放器自身逻辑） */
+  function chapterRenderProgressBar(v) {
+    try {
+      if (!v || !v.closest) return;
+      var player = v.closest(".xgplayer") || v.closest('[data-e2e="player-container"]');
+      if (!player) return;
+      var prog = player.querySelector(".xgplayer-progress") || player.querySelector(".xgplayer-progress-outer");
+      if (!prog) return;
+      var rec = isChapterSkipEnabled() ? chapterResolveRecord(v) : null;
+      var vDur = chapterNum(v.duration);
+      var sig = rec ? rec.sig + "|" + vDur + "|" + (chapterUndoneKeys ? Object.keys(chapterUndoneKeys).length : 0) : "off";
+      if (chapterBarCache) {
+        var cached = chapterBarCache.get(prog);
+        if (cached && cached.sig === sig) return;
+      }
+      var old = prog.querySelector(".dy-rf-chapter-bar");
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      if (chapterBarCache) { try { chapterBarCache.set(prog, { sig: sig }); } catch (e) {} }
+      if (!rec || !rec.ranges || !rec.ranges.length) return;
+      var totalMs = vDur !== null && vDur > 0 ? vDur * 1000 : chapterNum(rec.duration);
+      if (!totalMs || totalMs <= 0) return;
+      var box = doc.createElement("div");
+      box.className = "dy-rf-chapter-bar";
+      box.style.cssText = "position:absolute;left:0;top:5px;width:100%;height:3px;pointer-events:none;z-index:3";
+      try {
+        if (win.getComputedStyle && win.getComputedStyle(prog).position === "static") prog.style.position = "relative";
+      } catch (e) {}
+      var segs = chapterComputeSegments(rec, totalMs);
+      for (var i = 0; i < segs.length; i++) {
+        var seg = doc.createElement("div");
+        seg.className = "dy-rf-chapter-seg";
+        seg.style.cssText = "position:absolute;top:0;height:100%;left:" + segs[i].left.toFixed(3) + "%;width:" + segs[i].width.toFixed(3) + "%;background:#ff7d00;border-radius:2px;opacity:.9";
+        box.appendChild(seg);
+      }
+      if (box.children.length) prog.appendChild(box);
+    } catch (e) {}
+  }
+
+  function chapterClearAllBars() {
+    try {
+      var bars = doc.querySelectorAll ? doc.querySelectorAll(".dy-rf-chapter-bar") : [];
+      for (var i = 0; i < bars.length; i++) if (bars[i].parentNode) bars[i].parentNode.removeChild(bars[i]);
+      if (chapterBarCache) {
+        try { chapterBarCache = new WeakMap(); } catch (e) { chapterBarCache = null; }
+      }
+    } catch (e) {}
+  }
+
   function chapterTick() {
     try {
-      if (!isChapterSkipEnabled()) return;
+      if (!isChapterSkipEnabled()) { chapterClearAllBars(); return; }
       var list = doc.querySelectorAll ? doc.querySelectorAll("video") : [];
       for (var i = 0; i < list.length; i++) {
         var v = list[i];
         chapterBindVideo(v);
         if (!v.paused && !v.ended) chapterCheckVideo(v);
+        chapterRenderProgressBar(v);
       }
     } catch (e) {}
   }
@@ -3949,6 +4023,7 @@
       chapterExtractFromNode: chapterExtractFromNode,
       chapterCheckVideo: chapterCheckVideo,
       chapterUndoLastSkip: function () { if (chapterUndoAction) chapterUndoAction(); },
+      chapterComputeSegments: chapterComputeSegments,
       chapterRecords: chapterRecords,
       isChapterSkipEnabled: isChapterSkipEnabled,
       RULES_SYNC_URLS: RULES_SYNC_URLS,
