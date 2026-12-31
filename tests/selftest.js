@@ -389,16 +389,23 @@ async function runV2Tests() {
   win.fetch = function () { pageCalls++; return Promise.resolve({ ok: true, text: function () { return Promise.resolve(goodRemote2); } }); };
   store["dy-video-filter-rule"] = [{ enable: true, uuid: "old2", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }];
   store["dy-refactor-rules-sync-time"] = 0;
-  const gmSynced = await API.syncRulesNow(false);
-  ok("GM_xmlhttpRequest 优先用于规则同步", !!gmSynced && gmCalls >= 1 && gmCompleted >= 1 && pageCalls === 0 && store["dy-video-filter-rule"][0].uuid === "r2", { gmCalls, gmCompleted, pageCalls });
+  await API.syncRulesNow(false);
+  ok("GM_xmlhttpRequest 优先用于规则同步（只暂存待确认，不静默覆盖）", gmCalls >= 1 && gmCompleted >= 1 && pageCalls === 0
+    && store["dy-video-filter-rule"][0].uuid === "old2" && Array.isArray(store["dy-refactor-pending-rules"]) && store["dy-refactor-pending-rules"][0].uuid === "r2", { gmCalls, gmCompleted, pageCalls });
+  const diffCheck = API.diffRules(store["dy-video-filter-rule"], store["dy-refactor-pending-rules"]);
+  ok("diffRules 给出新增/删除规则", diffCheck.added.length === 1 && diffCheck.removed.length === 1, diffCheck);
+  ok("确认后才应用待更新规则", API.applyPendingRules() && store["dy-video-filter-rule"][0].uuid === "r2" && !store["dy-refactor-pending-rules"]);
   gmMode = "error"; gmCalls = 0; pageCalls = 0;
   API.saveRules([{ enable: true, uuid: "old3", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }]);
-  const fbSynced = await API.syncRulesNow(false);
-  ok("GM_xmlhttpRequest 失败时回退页面 fetch", !!fbSynced && gmCalls >= 1 && pageCalls >= 1 && store["dy-video-filter-rule"][0].uuid === "r2", { gmCalls, pageCalls, synced: !!fbSynced, uuid: store["dy-video-filter-rule"][0].uuid });
+  await API.syncRulesNow(false);
+  ok("GM_xmlhttpRequest 失败时回退页面 fetch", gmCalls >= 1 && pageCalls >= 1 && store["dy-video-filter-rule"][0].uuid === "old3" && store["dy-refactor-pending-rules"][0].uuid === "r2", { gmCalls, pageCalls });
+  API.applyPendingRules();
   gmMode = "403"; gmCalls = 0; pageCalls = 0;
   API.saveRules([{ enable: true, uuid: "old4", data: { scope: ["all"], ruleName: "desc", ruleValue: "旧规则", isFunctionHandler: false }, dynamicData: [] }]);
-  const fb403 = await API.syncRulesNow(false);
-  ok("GM_xmlhttpRequest 非 2xx 时回退页面 fetch", !!fb403 && pageCalls >= 1 && store["dy-video-filter-rule"][0].uuid === "r2", { gmCalls, pageCalls });
+  await API.syncRulesNow(false);
+  ok("GM_xmlhttpRequest 非 2xx 时回退页面 fetch", pageCalls >= 1 && store["dy-refactor-pending-rules"][0].uuid === "r2", { gmCalls, pageCalls });
+  API.ignorePendingRules();
+  ok("忽略远程更新后待确认被清除且本地不变", !store["dy-refactor-pending-rules"] && store["dy-video-filter-rule"][0].uuid === "old4");
   delete sandbox.GM_xmlhttpRequest;
   win.fetch = origFetch;
 
@@ -506,6 +513,33 @@ async function runV2Tests() {
   ok("collectChaptersFromList 直接按列表提取营销章节", !!API.chapterRecords["9005"] && API.chapterRecords["9005"].ranges[0].start === 12000);
   const resWithChap = API.processResponseSync(tabMeta, JSON.stringify(listPayload), [], { stats: false });
   ok("processResponseSync 列表路径保留章节采集且不改无命中响应", resWithChap.removed === 0 && !!API.chapterRecords["9005"]);
+
+  // v2.7.0：撤销持久化 / 倒计时可调 / 统计 / 命中复盘 / 例外名单
+  console.log("\n== v2.7.0 撤销持久化、倒计时配置、统计与例外 ==");
+  ok("撤销列表持久化到 GM 且重新加载后仍为手动模式", Array.isArray(store["dy-refactor-chapter-manual"])
+    && store["dy-refactor-chapter-manual"].indexOf("9001:2") !== -1
+    && (API.loadChapterManualKeys(), !!API.getChapterManualKeys()["9001:2"]));
+  store["dy-refactor-chapter-countdown"] = 0;
+  const fvPromptOnly = makeChapterVideo("9002"); fvPromptOnly.currentTime = 25;
+  API.chapterCheckVideo(fvPromptOnly);
+  ok("倒计时设为 0 时只提示不自动跳", API.getChapterSkipDelay() === 0 && fvPromptOnly.currentTime === 25 && API.hasChapterToastAction());
+  store["dy-refactor-chapter-countdown"] = 5;
+  ok("倒计时可调为 5 秒", API.getChapterSkipDelay() === 5);
+  delete store["dy-refactor-chapter-countdown"];
+  API.chapterRecordSkip({ id: "9001", start: 20000, end: 35000, label: "商品推荐" }, "倒计时");
+  const cs = store["dy-refactor-chapter-stats"];
+  ok("章节跳过统计累计段数、节省时长与最近明细", cs && cs.total >= 1 && cs.savedMs >= 15000 && cs.recent[0].label === "商品推荐", cs);
+  ok("时间格式化 mm:ss", API.chapterFmtSec(20000) === "00:20" && API.chapterFmtSec(92000) === "01:32");
+  API.saveRules(ruleAll);
+  API.report(tabMeta, { removed: 1, total: 2, hits: ["r-all"] });
+  ok("规则命中复盘记录规则名与作用域", API.getRecentRuleHits().length >= 1 && API.getRecentRuleHits()[0].scope === "xhr-tab" && API.getRecentRuleHits()[0].rule === "desc", API.getRecentRuleHits()[0]);
+  API.chapterAddIgnoreId("9001");
+  ok("章节跳过例外：按视频 ID 命中", API.chapterIsIgnored(API.chapterRecords["9001"]) === true);
+  API.hideChapterToast();
+  const fvIgnored = makeChapterVideo("9001"); fvIgnored.currentTime = 20.5;
+  API.chapterCheckVideo(fvIgnored);
+  ok("例外视频不提示也不跳过", fvIgnored.currentTime === 20.5 && !API.hasChapterToastAction());
+  delete store["dy-refactor-chapter-ignore-ids"];
 
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");
