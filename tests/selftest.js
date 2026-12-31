@@ -423,6 +423,11 @@ async function runV2Tests() {
   const userHomeMeta = { scope: "xhr-userHome", type: 1 };
   const userHomeBridge = API.ensureNonEmptyBridge(userHomeMeta, prAll, rawAll);
   ok("用户主页/合集/搜索等非竖向 feed 不启用兜底", !userHomeBridge.bridge && userHomeBridge.text === prAll.text);
+  const userHomeAll = API.processResponseSync(userHomeMeta, rawAll, ruleAll, { stats: false });
+  ok("用户主页整页全命中时整页保留（避免页面逐页加载卡住）", userHomeAll.removed === 0 && userHomeAll.text === rawAll);
+  const rawPart = JSON.stringify({ aweme_list: [mkAweme("b1", "广告", false), mkAweme("b2", "美食教程", false)], has_more: 1, status_code: 0 });
+  const userHomePart = API.processResponseSync(userHomeMeta, rawPart, ruleAll, { stats: false });
+  ok("用户主页部分命中仍正常过滤", userHomePart.removed === 1 && JSON.parse(userHomePart.text).aweme_list.length === 1);
   ok("原始空列表找不到兜底时返回原结果", (function () { const r = API.ensureNonEmptyBridge(tabMeta, { text: rawEmpty, removed: 1, total: 1, hits: [] }, JSON.stringify({ aweme_list: [], has_more: 1 })); return !r.bridge && r.text === rawEmpty; })());
 
   // v2.4.0 自动跳过视频内营销章节
@@ -461,6 +466,12 @@ async function runV2Tests() {
   const fvNotInRange = makeChapterVideo("9001"); fvNotInRange.currentTime = 35.5;
   API.chapterCheckVideo(fvNotInRange);
   ok("章节结束后不再重复跳转", fvNotInRange.currentTime === 35.5);
+  // 过滤路径：只遍历列表里的 aweme 提取章节（不做整棵 JSON 树扫描）
+  const listPayload = { aweme_list: [{ aweme_id: "9005", duration: 30000, desc: "正常视频", chapter_list: [{ timestamp: 0 }, { timestamp: 12000 }], chapter_data: JSON.stringify({ ad_chapter_index_list: [1] }) }] };
+  API.collectChaptersFromList(tabMeta, listPayload);
+  ok("collectChaptersFromList 直接按列表提取营销章节", !!API.chapterRecords["9005"] && API.chapterRecords["9005"].ranges[0].start === 12000);
+  const resWithChap = API.processResponseSync(tabMeta, JSON.stringify(listPayload), [], { stats: false });
+  ok("processResponseSync 列表路径保留章节采集且不改无命中响应", resWithChap.removed === 0 && !!API.chapterRecords["9005"]);
 
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");
@@ -504,9 +515,9 @@ async function runV2Tests() {
   const liveRawFeed = JSON.stringify({ aweme_list: [{ aweme_id: "L4", aweme_type: 101, cell_room: { rawdata: JSON.stringify({ id: 1, title: "直播", owner: { web_rid: "999", nickname: "主播" }, user_count: 123 }) } }, { aweme_id: "V1", aweme_type: 0, desc: "普通视频", author: { nickname: "n" }, video: {}, statistics: {} }], has_more: 1 });
   const liveRes = API.processResponseSync({ scope: "xhr-tab", type: 1 }, liveRawFeed, [liveRule]);
   ok("真实 feed 形态：直播条目被 rule-live 移除，普通视频保留", liveRes.removed === 1 && JSON.parse(liveRes.text).aweme_list.length === 1 && JSON.parse(liveRes.text).aweme_list[0].aweme_id === "V1", liveRes.hits);
-  const moduleFeed = JSON.stringify({ cards: [{ aweme: { aweme_id: "M1", desc: "普通" }, cell_room: { rawdata: JSON.stringify({ title: "直播" }) } }] });
+  const moduleFeed = JSON.stringify({ cards: [{ aweme: { aweme_id: "M1", desc: "普通" }, cell_room: { rawdata: JSON.stringify({ title: "直播" }) } }, { aweme: { aweme_id: "M2", desc: "普通2" } }] });
   const modRes = API.processResponseSync({ scope: "xhr-module", type: 3 }, moduleFeed, [liveRule]);
-  ok("module/feed（type 3）item.cell_room 合并后也能识别直播", modRes.removed === 1);
+  ok("module/feed（type 3）item.cell_room 合并后也能识别直播", modRes.removed === 1 && JSON.parse(modRes.text).cards.length === 1);
   ok("isAigcDeclarationText 判定", API.isAigcDeclarationText("作者声明：内容由 AI 生成") === true && API.isAigcDeclarationText("作品含AI生成内容暂不可下载") === true && API.isAigcDeclarationText("作者声明：个人观点，仅供参考") === false);
 
   // ---- v2.2.9：休息提醒文案判定 ----

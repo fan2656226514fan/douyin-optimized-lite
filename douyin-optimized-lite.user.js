@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.4.1
+// @version      2.4.3
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,19 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.4.3（修复用户主页网格页加载慢/加载不出来）：
+ *   - 根因：用户主页/合集/搜索等网格列表页整页视频全部命中规则时返回空列表，页面无限滚动会不停逐页请求
+ *     （实测用户主页 13 页 18 条连续拉取、十几秒加载不出来）。现非竖向 feed 页面整页全命中时整页保留不过滤，
+ *     页面立刻渲染；部分命中仍正常过滤；竖向 feed 仍按原规则过滤 + 兜底。
+ *
+ * v2.4.2（优化用户主页等网格页刷新慢）：
+ *   - 补页/预取只保留给竖向 feed（tab/follow/familiar/channel）：用户主页/合集/搜索/相关推荐等网格页不再做
+ *     同步 XHR 补页和后台预取（之前会连锁发请求阻塞主线程，刷新很慢）。
+ *   - 章节采集性能：响应文本不含 ad_chapter_index_list 直接跳过解析；过滤路径直接遍历响应列表里的 aweme
+ *     对象提取章节（不再整棵 JSON 树扫描）；源匹配只取 play_addr/download_addr 等播放地址（不再递归遍历
+ *     每个视频对象）；去掉每个视频章节的 GM_log 刷屏。
+ *   - 自动画质跳过用户主页悬停预览的 blob: 视频（无 data-e2e-vid），不再读预览画质菜单；章节轮询间隔 300→500ms。
  *
  * v2.4.1（移除兜底自动合成切换）：
  *   - 真机反馈整批兜底时的合成滚轮/按键会「无故跳回上一个」或「无故连续向下刷新好几条」，
@@ -201,7 +214,7 @@
     chapterSkip: "dy-refactor-chapter-skip" // 自动跳过视频内营销章节（默认开）
   }
 
-  var SCRIPT_VERSION = "2.4.1"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.4.3"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -686,6 +699,11 @@
       if (!v) return;
       var key = activeVideoKey(v);
       if (!key) return;
+      // 用户主页等网格页悬停预览用 blob: 视频（无 data-e2e-vid），不参与自动画质，避免无意义的读菜单/切档和日志刷屏
+      if (key.indexOf("blob:") === 0) {
+        if (autoQualityState.key !== null) resetAutoQualityState();
+        return;
+      }
       var st = autoQualityState;
       if (st.key !== key) {
         resetAutoQualityState();
@@ -1641,13 +1659,31 @@
 
   /** 同步处理一段响应文本，返回 {text, removed, total, hits}；opts.stats=false 时不写统计 */
   var lastFilterMs = 0;
+  var gridFallbackLogged = {};
+  /**
+   * 用户主页/合集/搜索等网格列表页：整页视频全部命中规则时会返回空列表，页面无限滚动会不停逐页拉取
+   * 直到把全部作品拉完（实测用户主页 13 页连续请求、十几秒加载不出来）。
+   * 这类非竖向 feed 页面整页全命中时整页保留（不过滤），保证页面正常渲染；竖向 feed 仍走兜底逻辑。
+   */
+  function gridAllFilteredFallback(meta, res) {
+    try {
+      if (!meta || BRIDGE_SCOPES[meta.scope]) return false;
+      if (!res || !(res.removed > 0) || !(res.total > 0) || res.removed < res.total) return false;
+      if (!gridFallbackLogged[meta.scope]) {
+        gridFallbackLogged[meta.scope] = 1;
+        log("过滤器 " + meta.scope + "：本页 " + res.total + " 个全部命中，整页保留避免网格页逐页加载卡住");
+      }
+      return true;
+    } catch (e) { return false; }
+  }
   function processResponseSync(meta, text, rules, opts) {
     var t0 = Date.now();
     var data = toJSON(text);
-    if (isChapterSkipEnabled() && typeof text === "string" && text.indexOf("chapter_list") !== -1) collectChaptersFromData(data);
+    if (typeof text === "string" && text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromList(meta, data);
     var res = processListSync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
     if (res.removed > 0) {
+      if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [] };
       if (!opts || opts.stats !== false) addStats(res.hits);
       return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
     }
@@ -1659,10 +1695,11 @@
     if (!hasAsyncFunctionRule(rules)) return processResponseSync(meta, text, rules, opts);
     var t0 = Date.now();
     var data = toJSON(text);
-    if (isChapterSkipEnabled() && typeof text === "string" && text.indexOf("chapter_list") !== -1) collectChaptersFromData(data);
+    if (typeof text === "string" && text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromList(meta, data);
     var res = await processListAsync(meta, data, rules);
     lastFilterMs = Date.now() - t0;
     if (res.removed > 0) {
+      if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [] };
       if (!opts || opts.stats !== false) addStats(res.hits);
       return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
     }
@@ -1993,48 +2030,70 @@
 
   function chapterWalk(root, visit, max, maxDepth) {
     try {
-      var stack = [[root, 0]];
+      var stack = [root];
+      var depths = [0];
       var seen = typeof WeakSet === "function" ? new WeakSet() : null;
       var count = 0;
       while (stack.length && count < max) {
-        var pair = stack.pop();
-        var val = pair[0], depth = pair[1];
+        var val = stack.pop();
+        var depth = depths.pop();
         if (!val || typeof val !== "object" || depth > maxDepth) continue;
         if (seen) { if (seen.has(val)) continue; seen.add(val); }
         count++;
         if (!Array.isArray(val)) { try { visit(val); } catch (e) {} }
         if (depth === maxDepth) continue;
-        var children;
-        try { children = Array.isArray(val) ? val : Object.keys(val).map(function (k) { return val[k]; }); } catch (e) { continue; }
-        for (var i = 0; i < children.length; i++) {
-          var c = children[i];
-          if (c && typeof c === "object") stack.push([c, depth + 1]);
+        var i;
+        if (Array.isArray(val)) {
+          for (i = val.length - 1; i >= 0; i--) {
+            var cv = val[i];
+            if (cv && typeof cv === "object") { stack.push(cv); depths.push(depth + 1); }
+          }
+        } else {
+          for (var k in val) {
+            if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
+            var ov = val[k];
+            if (ov && typeof ov === "object") { stack.push(ov); depths.push(depth + 1); }
+          }
         }
       }
     } catch (e) {}
   }
 
+  /** 只取播放地址（play_addr/download_addr 等）做源匹配，避免对每个视频对象做深度遍历 */
   function chapterCollectSources(videoNode) {
     var out = {};
+    if (!isObj(videoNode)) return out;
     function addString(s) {
       if (typeof s !== "string" || s.length < 8) return;
-      var url = null;
-      try { url = new URL(s, win.location.href); } catch (e) {}
-      if (url && /^https?:$/.test(url.protocol) && url.pathname && url.pathname.length > 8) {
-        out["path:" + url.pathname] = 1;
-        try { var vid = url.searchParams.get("video_id"); if (vid) out["id:" + vid] = 1; } catch (e) {}
-        return;
-      }
+      try {
+        var url = new URL(s, win.location.href);
+        if (/^https?:$/.test(url.protocol) && url.pathname && url.pathname.length > 8) {
+          out["path:" + url.pathname] = 1;
+          var vid = url.searchParams.get("video_id");
+          if (vid) out["id:" + vid] = 1;
+          return;
+        }
+      } catch (e) {}
       if (/^[\w-]{12,255}$/.test(s)) out["id:" + s] = 1;
     }
-    if (!isObj(videoNode)) return out;
-    chapterWalk(videoNode, function (o) {
-      var keys = Object.keys(o);
-      for (var i = 0; i < keys.length; i++) {
-        var k = keys[i];
-        if (/url|uri|vid|video_id/i.test(k)) addString(o[k]);
+    function addAddr(addr) {
+      if (!isObj(addr)) return;
+      if (Array.isArray(addr.url_list)) {
+        for (var i = 0; i < addr.url_list.length && i < 4; i++) addString(addr.url_list[i]);
       }
-    }, 3000, 7);
+      if (Array.isArray(addr.urlList)) {
+        for (var j = 0; j < addr.urlList.length && j < 4; j++) addString(addr.urlList[j]);
+      }
+      if (typeof addr.url === "string") addString(addr.url);
+    }
+    addAddr(videoNode.play_addr);
+    addAddr(videoNode.play_addr_h264);
+    addAddr(videoNode.play_addr_265);
+    addAddr(videoNode.playAddr);
+    addAddr(videoNode.download_addr);
+    addString(videoNode.vid);
+    addString(videoNode.video_id);
+    addString(videoNode.uri);
     return out;
   }
 
@@ -2088,21 +2147,40 @@
       delete chapterRecords[old];
     }
     chapterRecordsVersion++;
-    log("营销章节：记录视频 " + id + " 的营销章节 " + ranges.length + " 段（" + ranges.map(function (r) {
-      return Math.round(r.start / 1000) + "-" + (r.end === null ? "结尾" : Math.round(r.end / 1000)) + "s";
-    }).join("、") + "）");
+    // 不逐条写 GM_log：用户主页等批量响应一次几十条，日志 IPC 会拖慢页面
   }
 
   function collectChaptersFromData(data) {
     if (!isChapterSkipEnabled()) return;
     chapterWalk(data, function (node) {
       if (Array.isArray(node.chapter_list)) chapterExtractFromNode(node);
-    }, 60000, 16);
+    }, 50000, 16);
+  }
+
+  /** 过滤路径专用：直接遍历响应列表里的 aweme 对象，避免整棵 JSON 树扫描 */
+  function collectChaptersFromList(meta, data) {
+    if (!isChapterSkipEnabled() || !meta) return;
+    var list = getListRef(meta, data);
+    if (!list || !list.length) return;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
+        var mixItems = item.aweme_mix_info.mix_items;
+        for (var k = 0; k < mixItems.length; k++) {
+          var mi = mixItems[k];
+          var mAweme = isObj(mi) && isObj(mi.aweme_info) ? mi.aweme_info : mi;
+          if (isObj(mAweme) && (mAweme.chapter_list || mAweme.chapter_data)) chapterExtractFromNode(mAweme);
+        }
+      }
+      var a = extractAweme(meta, item);
+      if (isObj(a) && (a.chapter_list || a.chapter_data)) chapterExtractFromNode(a);
+    }
   }
 
   function collectChaptersFromText(text) {
     if (!isChapterSkipEnabled()) return;
-    if (typeof text !== "string" || text.indexOf("chapter_list") === -1) return;
+    // 只有包含「广告章节下标」字段时才解析；绝大多数响应直接跳过
+    if (typeof text !== "string" || text.indexOf("ad_chapter_index_list") === -1) return;
     try { collectChaptersFromData(JSON.parse(text)); } catch (e) {}
   }
 
@@ -2331,7 +2409,7 @@
       var ct = response.headers && response.headers.get ? response.headers.get("content-type") || "" : "";
       if (ct && ct.indexOf("json") === -1 && ct.indexOf("text") === -1) return response;
       response.clone().text().then(function (t) {
-        if (t && t.indexOf("chapter_list") !== -1) collectChaptersFromText(t);
+        if (t && t.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromText(t);
       }).catch(function () {});
     } catch (e) {}
     return response;
@@ -2350,7 +2428,7 @@
       var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
       if (cached) {
         consumed = true;
-        try { if (isChapterSkipEnabled() && typeof cached.text === "string" && cached.text.indexOf("chapter_list") !== -1) collectChaptersFromText(cached.text); } catch (e) {}
+        try { if (typeof cached.text === "string" && cached.text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromText(cached.text); } catch (e) {}
         addStats(cached.hits || []);
         report(meta, { removed: cached.removed, total: cached.total });
         schedulePrefetch(meta, cached.text, req, rules);
@@ -2434,7 +2512,7 @@
         if (filterOn) {
           var cached = cacheTake(cacheKeyFor(meta, req.cursor, req));
           if (cached) {
-            try { if (isChapterSkipEnabled() && typeof cached.text === "string" && cached.text.indexOf("chapter_list") !== -1) collectChaptersFromText(cached.text); } catch (e) {}
+            try { if (typeof cached.text === "string" && cached.text.indexOf("ad_chapter_index_list") !== -1) collectChaptersFromText(cached.text); } catch (e) {}
             addStats(cached.hits || []);
             report(meta, { removed: cached.removed, total: cached.total });
             out = cached.text;
@@ -2450,7 +2528,7 @@
             }
             out = res.text;
           }
-        } else if (chapterOn && raw.indexOf("chapter_list") !== -1) {
+        } else if (chapterOn && raw.indexOf("ad_chapter_index_list") !== -1) {
           collectChaptersFromText(raw);
         }
       } catch (e) {
@@ -3023,6 +3101,7 @@
 
   function mayPrefetch(meta, filteredText, removed) {
     try {
+      if (!meta || !REFILL_SCOPES[meta.scope]) return false;
       var data = toJSON(filteredText);
       if (!extractCursorInfo(data).hasMore) return false;
       var list = getListRef(meta, data);
@@ -3067,6 +3146,7 @@
 
   /** fetch 路径：过滤后剩余不足 MIN_REMAIN 时，向后翻页补齐并合并进当前响应 */
   async function refillAsync(meta, res, req, rules) {
+    if (!meta || !REFILL_SCOPES[meta.scope]) return res;
     var data = toJSON(res.text);
     var list = getListRef(meta, data);
     if (!list || list.length >= MIN_REMAIN) return res;
@@ -3097,6 +3177,7 @@
 
   /** XHR 路径：同步补页（最多 MAX_REFILL_SYNC 页） */
   function refillSync(meta, res, req, rules) {
+    if (!meta || !REFILL_SCOPES[meta.scope]) return res;
     var data = toJSON(res.text);
     var list = getListRef(meta, data);
     if (!list || list.length >= MIN_REMAIN) return res;
@@ -3162,6 +3243,7 @@
   /** 异步预取下一页并放入缓存；页面真正翻页时按 cursor 直接命中 */
   function schedulePrefetch(meta, filteredText, req, rules) {
     try {
+      if (!meta || !REFILL_SCOPES[meta.scope]) return;
       if (typeof rawFetchRef !== "function") return;
       var data = toJSON(filteredText);
       var nextReq = buildNextRequest(req, data);
@@ -3190,6 +3272,8 @@
    * 由用户手动切下一条时客户端自己发起新签名的下一页请求。 */
   // 只有竖向连续播放的 feed 才需要防断档；用户主页/合集/搜索/相关推荐等列表过滤空是正常结果，不兜底
   var BRIDGE_SCOPES = { "xhr-tab": 1, "xhr-follow": 1, "xhr-familiar": 1, "xhr-channel": 1 };
+  // 只有竖向 feed 才做补页/预取：用户主页/合集/搜索/相关推荐等是网格或列表页，补页和同步 XHR 会拖慢页面
+  var REFILL_SCOPES = BRIDGE_SCOPES;
 
   function pickBridgeItem(meta, origData) {
     var origList = getListRef(meta, origData);
@@ -3742,8 +3826,8 @@
       // 每秒：自动最高画质（切最高可用档 + 高画质卡顿降级）
       if (qualityTimer) clearInterval(qualityTimer);
       qualityTimer = setInterval(function () { autoQualityTick(); }, 1000);
-      // 每 300ms：自动跳过视频内营销章节（给新 video 绑定事件 + 检查当前播放位置）
-      setInterval(chapterTick, 300);
+      // 每 500ms：自动跳过视频内营销章节（给新 video 绑定事件 + 检查当前播放位置；timeupdate 也实时触发）
+      setInterval(chapterTick, 500);
       chapterTick();
     } catch (e) {
       warn("初始化失败", e);
@@ -3792,6 +3876,7 @@
       ensureNonEmptyBridge: ensureNonEmptyBridge,
       pickBridgeItem: pickBridgeItem,
       collectChaptersFromData: collectChaptersFromData,
+      collectChaptersFromList: collectChaptersFromList,
       collectChaptersFromText: collectChaptersFromText,
       chapterExtractFromNode: chapterExtractFromNode,
       chapterCheckVideo: chapterCheckVideo,
