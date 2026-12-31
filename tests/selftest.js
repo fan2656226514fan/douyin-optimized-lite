@@ -402,6 +402,27 @@ async function runV2Tests() {
   delete sandbox.GM_xmlhttpRequest;
   win.fetch = origFetch;
 
+  // v2.3.10 整批过滤兜底（推荐页 6/6 全命中时不能返回空列表，否则切换下一条卡住）
+  console.log("\n== v2.3.10 推荐页整批过滤兜底 ==");
+  const tabMeta = { scope: "xhr-tab", type: 1 };
+  const mkAweme = (id, desc, live) => ({ aweme_id: id, desc: desc, aweme_type: live ? 101 : 0, video: live ? {} : { duration: 30000, play_addr: { url: "https://v/" + id } } });
+  const ruleAll = [{ enable: true, uuid: "r-all", data: { scope: ["all"], ruleName: "desc", ruleValue: "广告", isFunctionHandler: false }, dynamicData: [] }];
+  const rawAll = JSON.stringify({ aweme_list: [mkAweme("live1", "广告", true), mkAweme("vid1", "广告", false)], has_more: 1, status_code: 0 });
+  const prAll = API.processResponseSync(tabMeta, rawAll, ruleAll, { stats: false });
+  ok("整批命中后过滤结果为空数组", JSON.parse(prAll.text).aweme_list.length === 0 && prAll.removed === 2);
+  const bridged = API.ensureNonEmptyBridge(tabMeta, prAll, rawAll);
+  const bridgedList = JSON.parse(bridged.text).aweme_list;
+  ok("整批过滤空时暂留 1 条普通视频兜底", !!bridged.bridge && bridgedList.length === 1 && bridgedList[0].aweme_id === "vid1");
+  ok("兜底视频登记到自动跳过表", !!API.bridgeVideoIds["vid1"] && !API.bridgeVideoIds["live1"]);
+  delete API.bridgeVideoIds["vid1"];
+  const rawMixed = JSON.stringify({ aweme_list: [mkAweme("a1", "广告", false), mkAweme("a2", "美食教程", false)], has_more: 1, status_code: 0 });
+  const prMixed = API.processResponseSync(tabMeta, rawMixed, ruleAll, { stats: false });
+  const keepMixed = API.ensureNonEmptyBridge(tabMeta, prMixed, rawMixed);
+  ok("还有剩余视频时不启用兜底", !keepMixed.bridge && keepMixed.text === prMixed.text);
+  const rawEmpty = JSON.stringify({ aweme_list: [], has_more: 0, status_code: 0 });
+  ok("ensureNonEmptyBridge 对 removed=0 不处理", API.ensureNonEmptyBridge(tabMeta, { text: rawEmpty, removed: 0, total: 0, hits: [] }, rawEmpty).text === rawEmpty);
+  ok("原始空列表找不到兜底时返回原结果", (function () { const r = API.ensureNonEmptyBridge(tabMeta, { text: rawEmpty, removed: 1, total: 1, hits: [] }, JSON.stringify({ aweme_list: [], has_more: 1 })); return !r.bridge && r.text === rawEmpty; })());
+
   // 旧画质模式已移除（v2.2.5）
   ok("旧画质 API 已移除（applyQuality/nextFallbackGear/isAutoQualityMode）", typeof API.applyQuality === "undefined" && typeof API.nextFallbackGear === "undefined" && typeof API.isAutoQualityMode === "undefined");
   ok("guessGearTypeFromText 仍可用于自动画质菜单识别", API.guessGearTypeFromText("高清 1080P") === 1 && API.guessGearTypeFromText("超清 4K") === -2);

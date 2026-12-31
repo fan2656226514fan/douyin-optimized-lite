@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.3.9
+// @version      2.3.10
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -63,6 +63,18 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.3.10（修复切换下一个视频偶发卡住）：
+ *   - 推荐页 xhr-tab 一次返回约 6 条且无游标不能重放补页；整批 6 条全部命中过滤规则时返回空 aweme_list，
+ *     客户端会认为已到底，表现为「切换下一个视频无法切换 / 像没准备好」。
+ *   - 现整批被过滤空时暂留 1 条可播放的普通视频作兜底（优先非直播/非挂车/非广告），登记 aweme_id，
+ *     由 250ms 轮询检测到它成为当前视频后自动触发下一条（合成 ArrowDown，客户端会发起新签名的下一页请求）；
+ *     下一次若仍整批命中则继续自动跳过，最多连续 12 次防止异常循环。
+ *   - 预取缓存不再保存过滤后为空的结果，避免命中的缓存直接给出空列表。
+ *   - 自动画质改为当前视频稳定播放 2 秒且用户 1.5 秒未操作（滚轮/方向键/播放器点击）后才切档；
+ *     合成 hover 打开画质菜单后的 450ms 内用户开始切换则立即收起菜单并放弃本视频自动切档，
+ *     避免和连续切换/转场抢播放器。说明：真机排查中禁用本脚本后仍偶见抖音自身切换卡顿，
+ *     本版只修已确认的整批过滤空断档并降低自动画质与切换的竞态。
  *
  * v2.3.9（脚本猫兼容适配）：
  *   - 远程规则同步优先走 GM_xmlhttpRequest（声明 @connect raw.githubusercontent.com / cdn.jsdelivr.net），
@@ -173,7 +185,7 @@
     qualityAuto: "dy-refactor-quality-auto" // 自动最高画质开关（默认开；关闭 = 不执行）
   }
 
-  var SCRIPT_VERSION = "2.3.9"; // 面板标题版本号：发版时同步更新
+  var SCRIPT_VERSION = "2.3.10"; // 面板标题版本号：发版时同步更新
 
   /** 自动最高画质是否执行（false = 不执行，脚本不碰画质） */
   function isQualityAutoEnabled() {
@@ -406,11 +418,14 @@
    * 若高画质切过去后超过 7 秒仍加载不出来，再自动点回低一档（优先 1080P）。
    */
   var AUTO_MENU_WAIT = 450;          // 合成 hover 打开菜单后等菜单项渲染的时间
+  var AUTO_SETTLE_MS = 2000;         // 当前视频稳定播放多久后才自动切画质（避开用户连续切换/转场瞬间）
+  var NAV_IDLE_MS = 1500;            // 用户刚操作过（滚轮/方向键/点击）后多久内不自动切画质
   var autoClickSelf = false; // 脚本自己点画质菜单期间为 true（不把手动改写判定成用户操作）
-  var autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false };
+  var lastUserNavAt = 0;     // 最近一次用户切换视频操作时间
+  var autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false, seenAt: 0 };
 
   function resetAutoQualityState() {
-    autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false };
+    autoQualityState = { key: null, decided: false, selected: null, userOverride: false, busy: false, attempts: 0, stallSince: 0, stallLast: -1, fallback: false, seenAt: 0 };
   }
 
   /** 纯判定：从画质菜单文本列表中选最高档（忽略「智能」「极速」和带「登录」字样的项） */
@@ -584,6 +599,8 @@
       try {
         st.busy = false;
         if (autoQualityState.key !== key || st.decided || st.userOverride) { closeGearMenu(gear); return; }
+        // 打开菜单的 450ms 内用户开始切视频：立刻收起菜单，本视频不再自动切画质
+        if (lastUserNavAt && Date.now() - lastUserNavAt < 800) { closeGearMenu(gear); st.userOverride = true; st.decided = true; return; }
         var gear2 = activeGearEl();
         if (!gear2) return;
         var labels2 = gearLabels(gear2);
@@ -654,6 +671,7 @@
         resetAutoQualityState();
         st = autoQualityState;
         st.key = key;
+        st.seenAt = Date.now();
         log("自动画质：当前视频 " + key);
       }
       if (st.decided) {
@@ -666,6 +684,11 @@
       }
       if (v.paused || v.ended) return;
       if (st.userOverride || st.busy) return;
+      // 稳定后再切：避开用户连续切视频/转场瞬间点画质菜单导致的播放器竞态（切换无响应/像没准备好）
+      var nowTick = Date.now();
+      if (!st.seenAt) st.seenAt = nowTick;
+      if (nowTick - st.seenAt < AUTO_SETTLE_MS) return;
+      if (lastUserNavAt && nowTick - lastUserNavAt < NAV_IDLE_MS) return;
       var gear = activeGearEl();
       if (!gear) return;
       autoApplyBestGear(gear, key);
@@ -699,8 +722,27 @@
     }, true);
   }
 
+  /** 记录用户最近一次切换/操作视频的时间：自动画质在用户刚操作后先等一等，避免和转场抢播放器 */
+  function installUserNavWatcher() {
+    function markNav() { lastUserNavAt = Date.now(); }
+    try {
+      win.addEventListener("wheel", markNav, { capture: true, passive: true });
+      win.addEventListener("keydown", function (e) {
+        var k = e && e.key;
+        if (k === "ArrowDown" || k === "ArrowUp" || k === "PageDown" || k === "PageUp" || k === " ") markNav();
+      }, true);
+      win.addEventListener("click", function (e) {
+        var t = e && e.target;
+        if (!t || !t.closest) return;
+        if (t.closest("#dy-rf-mask")) return;
+        if (t.closest('[data-e2e="feed-active-video"], .xgplayer, [data-e2e-vid]')) markNav();
+      }, true);
+    } catch (e) {}
+  }
+
   function initQuality() {
     installAutoOverrideWatcher();
+    installUserNavWatcher();
   }
 
   /* =======================================================================
@@ -1957,7 +1999,8 @@
       if (res.removed > 0) {
         // 过滤后数量偏少时，主动向后翻页补齐，避免一屏只剩零星几条
         var refilled = await refillAsync(meta, res, req, rules);
-        outText = refilled.text;
+        // 整批被过滤空（tab/feed 无法补页）时暂留 1 条兜底并自动跳过，避免推荐流断档
+        outText = ensureNonEmptyBridge(meta, refilled, originalText).text;
         report(meta, res);
         if (mayPrefetch(meta, outText, res.removed)) schedulePrefetch(meta, outText, req, rules);
       }
@@ -2032,6 +2075,7 @@
           var res = processResponseSync(meta, raw, rules);
           if (res.removed > 0) {
             res = refillSync(meta, res, req, rules);
+            res = ensureNonEmptyBridge(meta, res, raw);
             report(meta, res);
             if (mayPrefetch(meta, res.text, res.removed)) schedulePrefetch(meta, res.text, req, rules);
           }
@@ -2749,8 +2793,168 @@
       nextInflight[key] = true;
       refillPagesAsync(meta, nextReq, rules).then(function (entry) {
         delete nextInflight[key];
-        if (entry && entry.total > 0) cachePut(key, entry);
+        if (!entry || !(entry.total > 0)) return;
+        // 过滤后整页为空的预取结果不缓存，否则页面命中缓存会拿到空列表直接断档
+        try {
+          var entryList = getListRef(meta, toJSON(entry.text));
+          if (!entryList || !entryList.length) return;
+        } catch (e) {}
+        cachePut(key, entry);
       }).catch(function () { delete nextInflight[key]; });
+    } catch (e) {}
+  }
+
+  /* --- 全批过滤兜底（v2.3.10）：
+   * 推荐页 tab/feed 没有游标且签名 URL 不能重放补页；一次返回的一批（约 6 条）若全部命中规则，
+   * 过滤成空数组会让客户端认为已到底，表现为「切换下一个视频没反应 / 像没准备好」。
+   * 这里在整批被过滤空时暂留 1 条可播放的普通视频作为「桥」，并自动触发下一条（让客户端发起
+   * 新签名的下一页请求），避免推荐流断档；下次请求若仍是整批命中则继续自动跳过。 */
+  var bridgeVideoIds = {};
+  var bridgeLastAdvanceAt = 0;
+  var bridgeAdvanceCount = 0;
+  var BRIDGE_ADVANCE_MIN_MS = 700;
+
+  function pickBridgeItem(meta, origData) {
+    var origList = getListRef(meta, origData);
+    if (!origList || !origList.length) return null;
+    var playableFallback = null, anyFallback = null;
+    for (var i = 0; i < origList.length; i++) {
+      var item = origList[i];
+      var a = extractAweme(meta, item);
+      if (!isObj(a)) continue;
+      var rawId = a.aweme_id !== undefined && a.aweme_id !== null ? a.aweme_id : a.awemeId;
+      if (rawId === undefined || rawId === null || rawId === "") continue;
+      var id = String(rawId);
+      var info = parseAwemeInfo(a);
+      var v = a.video;
+      var isLive = info.isLive === true || String(a.aweme_type || a.awemeType || "") === "101";
+      var playable = !isLive && isObj(v) && !!(v.play_addr || v.play_addr_h264 || v.playAddr);
+      if (playable && info.isAds !== true && info.isProduct !== true) return { item: item, id: id };
+      if (playable && !playableFallback) playableFallback = { item: item, id: id };
+      if (!anyFallback) anyFallback = { item: item, id: id };
+    }
+    return playableFallback || anyFallback;
+  }
+
+  /** 过滤后列表为空时从原始响应里暂留 1 条桥接视频；没有可留的返回原结果 */
+  function ensureNonEmptyBridge(meta, res, rawText) {
+    try {
+      if (!res || !(res.removed > 0)) return res;
+      var data = toJSON(res.text);
+      var list = getListRef(meta, data);
+      if (!list || list.length > 0) return res;
+      if (!rawText) return res;
+      var pick = pickBridgeItem(meta, toJSON(rawText));
+      if (!pick) return res;
+      list.push(pick.item);
+      bridgeVideoIds[pick.id] = { ts: Date.now(), scope: meta.scope };
+      log("过滤器 " + meta.scope + "：本批全部命中过滤，暂留 1 条兜底（" + pick.id + "）并自动跳过，避免推荐流断档");
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, bridge: true };
+    } catch (e) {
+      warn("过滤兜底保留失败", e);
+      return res;
+    }
+  }
+
+  /** 当前视频对应的卡片/播放器容器：事件派发到它（会冒泡到 document/window，也能命中容器自身监听） */
+  function bridgeCardOf(v) {
+    try {
+      if (v && v.closest) {
+        var c = v.closest('[data-e2e="feed-active-video"]') || v.closest("[data-e2e-vid]") || v.closest(".xgplayer") || v.closest('[data-e2e="player-container"]');
+        if (c) return c;
+      }
+      return v || doc.body || doc.documentElement;
+    } catch (e) { return v || doc.body || doc.documentElement; }
+  }
+
+  function dispatchArrowDown(target) {
+    try {
+      if (!target || !target.dispatchEvent) target = doc.body || win;
+      var opts = { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40, bubbles: true, cancelable: true, composed: true };
+      var ev;
+      try { ev = new win.KeyboardEvent("keydown", opts); } catch (e) { ev = doc.createEvent("KeyboardEvent"); ev.initKeyboardEvent("keydown", true, true, win, "ArrowDown", 0); }
+      try { if (ev.keyCode !== 40) Object.defineProperty(ev, "keyCode", { get: function () { return 40; } }); } catch (e) {}
+      try { if (ev.which !== 40) Object.defineProperty(ev, "which", { get: function () { return 40; } }); } catch (e) {}
+      target.dispatchEvent(ev);
+      try { target.dispatchEvent(new win.KeyboardEvent("keyup", opts)); } catch (e) {}
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function dispatchWheel(target, dy) {
+    try {
+      if (!target || !target.dispatchEvent) target = doc.body || win;
+      var W = win.WheelEvent || (typeof WheelEvent !== "undefined" ? WheelEvent : null);
+      if (!W) return false;
+      target.dispatchEvent(new W("wheel", { deltaY: dy || 120, deltaX: 0, deltaMode: 0, bubbles: true, cancelable: true, view: win }));
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function bridgeDiagnostics(v) {
+    try {
+      var card = bridgeCardOf(v);
+      var info = ["card=" + String(card.tagName || "") + "." + String(card.className || "").slice(0, 50)];
+      var nodes = doc.querySelectorAll('[data-e2e*="arrow"],[data-e2e*="next"],[data-e2e*="down"],[aria-label*="下"],[title*="下"],button[class*="next"]');
+      for (var i = 0; i < nodes.length && i < 6; i++) {
+        var n = nodes[i];
+        info.push(String(n.tagName || "") + ":" + String(n.getAttribute("data-e2e") || n.getAttribute("aria-label") || n.getAttribute("title") || n.className || "").slice(0, 30));
+      }
+      return info.join(" | ");
+    } catch (e) { return ""; }
+  }
+
+  /** 对兜底视频依次尝试：容器 ArrowDown 键 → 滚轮 120 → 滚轮 240 → 再键；每次间隔 450ms 检查是否已切走 */
+  function tryBridgeAdvance(key, v) {
+    var container = bridgeCardOf(v);
+    var attempt = 0;
+    function stillOnBridge() {
+      try {
+        var v2 = activeVideoEl();
+        return !!v2 && activeVideoKey(v2) === key;
+      } catch (e) { return false; }
+    }
+    function step() {
+      if (!stillOnBridge()) {
+        if (attempt > 0) log("过滤兜底：已离开兜底视频（第 " + attempt + " 次触发成功）");
+        return;
+      }
+      if (attempt >= 4) {
+        warn("过滤兜底：自动跳过未生效，仍停留在 " + key + "；" + bridgeDiagnostics(v));
+        return;
+      }
+      attempt++;
+      if (attempt === 1 || attempt === 4) dispatchArrowDown(container);
+      else dispatchWheel(container, attempt === 2 ? 120 : 240);
+      setTimeout(step, 450);
+    }
+    step();
+  }
+
+  /** 每 250ms 检查当前播放的是否桥接视频；是则自动触发下一条 */
+  function bridgeTick() {
+    try {
+      var now = Date.now();
+      var ids = Object.keys(bridgeVideoIds);
+      if (!ids.length) return;
+      for (var i = 0; i < ids.length; i++) {
+        if (now - bridgeVideoIds[ids[i]].ts > 20000) delete bridgeVideoIds[ids[i]];
+      }
+      var v = activeVideoEl();
+      if (!v) return;
+      var key = activeVideoKey(v);
+      if (!key || !bridgeVideoIds[key]) return;
+      if (now - bridgeLastAdvanceAt < BRIDGE_ADVANCE_MIN_MS) return;
+      if (bridgeAdvanceCount >= 12) {
+        delete bridgeVideoIds[key];
+        log("过滤兜底：连续自动跳过次数过多，停止自动切换（保留当前兜底视频）");
+        return;
+      }
+      bridgeLastAdvanceAt = now;
+      bridgeAdvanceCount++;
+      delete bridgeVideoIds[key];
+      log("过滤兜底：当前是被过滤的兜底视频 " + key + "，自动切下一条");
+      tryBridgeAdvance(key, v);
     } catch (e) {}
   }
 
@@ -3257,6 +3461,8 @@
       // 每秒：自动最高画质（切最高可用档 + 高画质卡顿降级）
       if (qualityTimer) clearInterval(qualityTimer);
       qualityTimer = setInterval(function () { autoQualityTick(); }, 1000);
+      // 每 250ms：兜底视频自动跳过（仅当有兜底记录时才有开销）
+      setInterval(bridgeTick, 250);
     } catch (e) {
       warn("初始化失败", e);
     }
@@ -3301,6 +3507,9 @@
       hashString: hashString,
       validateRemoteRules: validateRemoteRules,
       syncRulesNow: syncRulesNow,
+      ensureNonEmptyBridge: ensureNonEmptyBridge,
+      pickBridgeItem: pickBridgeItem,
+      bridgeVideoIds: bridgeVideoIds,
       RULES_SYNC_URLS: RULES_SYNC_URLS,
       cacheKeyFor: cacheKeyFor,
       cacheTake: cacheTake,
