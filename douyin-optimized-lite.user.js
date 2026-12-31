@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音优化 · 精简版（自动最高画质 + 自定义视频过滤器）
 // @namespace    https://github.com/WhiteSevs/TamperMonkeyScript
-// @version      2.12.0
+// @version      2.12.1
 // @updateURL    https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @downloadURL  https://raw.githubusercontent.com/fan2656226514fan/douyin-optimized-lite/main/douyin-optimized-lite.user.js
 // @author       WhiteSevs (原作者) / 重构：仅保留两项功能
@@ -64,6 +64,12 @@
  * v2.2.0：
  *   - 新增「自动最高画质」策略：每个视频成为当前播放时，读取播放器画质菜单里的可选档位，
  *     自动点击最高可用档（走播放器原生切换，实时生效）；高画质卡加载超过 7 秒自动降到 1080P。
+ *
+ * v2.12.1（规则收紧与判定引擎 P1/P2）：
+ *   - P1-2 收紧 14 条高误杀规则（mate/花粉/米粉/提了/保养/第N集/小说/省名全名/底层逻辑等），
+ *     保留全部正样本；P1-1 规则 data.ignoreCase 按白名单开启大小写不敏感（华为/小米/汽车/AI 兜底）。
+ *   - P1-3 duration 字符串与顶层兜底归一化、diggCount 缺统计不归零；P1-5 规则变更后清空补页缓存。
+ *   - P2-1 规则检查与列表过滤收集全部命中规则供复盘，过滤与统计口径不变。
  *
  * v2.12.0（移除首屏 DOM 守卫，回归纯接口层过滤）：
  *   - 删除 v2.11.2/2.11.3 的首屏 MutationObserver DOM 守卫与 visibility:hidden「空位」方案
@@ -1133,7 +1139,7 @@
       seriesName: undefined, seriesInfoName: undefined,
       seriesContentTypes: [], seriesInfoContentTypes: [],
       mixInfoName: undefined, mixInfoDesc: undefined,
-      collectCount: 0, commentCount: 0, diggCount: 0, shareCount: 0, duration: undefined,
+      collectCount: 0, commentCount: 0, diggCount: undefined, shareCount: 0, duration: undefined,
       liveStreamRoomId: undefined, liveStreamRoomTitle: undefined, liveStreamNickName: undefined,
       liveStreamRoomUserCount: undefined, liveStreamRoomDynamicSpliceLabel: undefined,
       productId: undefined, productTitle: undefined,
@@ -1340,11 +1346,14 @@
     d.musicAuthor = music.author;
     d.musicDuration = music.duration === undefined ? 0 : music.duration;
     d.musicTitle = music.title;
-    d.collectCount = statistics.collect_count || 0;
-    d.commentCount = statistics.comment_count || 0;
-    d.diggCount = statistics.digg_count || 0;
-    d.shareCount = statistics.share_count || 0;
-    d.duration = video.duration;
+    d.collectCount = Number(statistics.collect_count) || 0;
+    d.commentCount = Number(statistics.comment_count) || 0;
+    d.diggCount = typeof statistics.digg_count === "number" && isFinite(statistics.digg_count) ? statistics.digg_count : undefined;
+    d.shareCount = Number(statistics.share_count) || 0;
+    // 接口偶发字符串时长或顶层 duration 兜底，统一归一化为毫秒数值；NaN / 缺字段留 undefined 不参与比较
+    var durRaw = video.duration !== undefined && video.duration !== null ? video.duration : aweme.duration;
+    var durNum = Number(durRaw);
+    d.duration = durRaw !== undefined && durRaw !== null && durRaw !== "" && isFinite(durNum) ? durNum : undefined;
     d.awemeId = aweme.aweme_id;
     d.authorCustomVerify = author.custom_verify || "";
     d.authorEnterpriseVerifyReason = author.enterprise_verify_reason || "";
@@ -1588,17 +1597,19 @@
     };
   }
 
-  /** 正则匹配：官方为 String.prototype.match(字符串)，字符串会隐式转正则 */
+  /** 正则匹配：官方为 String.prototype.match(字符串)，字符串会隐式转正则；ignoreCase 由规则 data.ignoreCase 开启 */
   var regexCache = new Map();
-  function testMatch(value, pattern) {
+  function testMatch(value, pattern, ignoreCase) {
     if (pattern instanceof RegExp) return pattern.test(value);
     if (typeof pattern !== "string") return false;
-    var re = regexCache.get(pattern);
+    var flags = ignoreCase === true ? "i" : "";
+    var key = flags + "\u0000" + pattern;
+    var re = regexCache.get(key);
     if (re === undefined) {
-      try { re = new RegExp(pattern); } catch (e) { re = null; }
-      regexCache.set(pattern, re);
+      try { re = new RegExp(pattern, flags); } catch (e) { re = null; }
+      regexCache.set(key, re);
     }
-    if (re === null) return value.indexOf(pattern) !== -1;
+    if (re === null) return ignoreCase === true ? value.toLowerCase().indexOf(pattern.toLowerCase()) !== -1 : value.indexOf(pattern) !== -1;
     return re.test(value);
   }
 
@@ -1643,10 +1654,16 @@
 
     if (value === undefined || value === null) return false;
     var rv = option.ruleValue;
-    if (typeof value === "string") return testMatch(value, rv);
+    var ic = option.ignoreCase === true;
+    // 数值型比较规则：接口偶发字符串时长/点赞数，先归一化再比较（仅当比较符显式给出时，避免影响普通文本正则）
+    if (typeof value === "string" && typeof rv === "string" &&
+        /^\s*-?\d+(?:\.\d+)?\s*$/.test(value) && /^\s*(>=|<=|!=|>|<|=)/.test(rv)) {
+      return compareNumber(Number(value), rv);
+    }
+    if (typeof value === "string") return testMatch(value, rv, ic);
     if (Array.isArray(value)) {
       for (var i = 0; i < value.length; i++) {
-        if (typeof value[i] === "string" && testMatch(value[i], rv)) return true;
+        if (typeof value[i] === "string" && testMatch(value[i], rv, ic)) return true;
       }
       return false;
     }
@@ -1690,8 +1707,9 @@
     return false;
   }
 
-  /** 同步版规则检查（用于 XHR 路径） */
-  function checkRulesSync(rules, info, scope) {
+  /** 同步版规则检查（用于 XHR 路径）；传入 allHits 数组时收集全部命中规则供复盘，返回值不变（首条命中） */
+  function checkRulesSync(rules, info, scope, allHits) {
+    var first = null;
     for (var i = 0; i < rules.length; i++) {
       var rule = rules[i];
       if (!rule || rule.enable === false) continue;
@@ -1699,9 +1717,11 @@
       if (!scopeMatches(data.scope, scope)) continue;
       if (!optionHitSync(data, info)) continue;
       if (!checkDynamicSync(rule.dynamicData, info)) continue;
-      return rule;
+      if (!first) first = rule;
+      if (allHits) allHits.push(ruleId(rule));
+      else return first;
     }
-    return null;
+    return first;
   }
 
   function checkDynamicSync(dynamicData, info) {
@@ -1712,8 +1732,9 @@
     return true;
   }
 
-  /** 异步版规则检查（用于 fetch 路径，支持自定义函数里的 await） */
-  async function checkRulesAsync(rules, info, scope) {
+  /** 异步版规则检查（用于 fetch 路径，支持自定义函数里的 await）；传入 allHits 时收集全部命中供复盘，返回值不变 */
+  async function checkRulesAsync(rules, info, scope, allHits) {
+    var first = null;
     for (var i = 0; i < rules.length; i++) {
       var rule = rules[i];
       if (!rule || rule.enable === false) continue;
@@ -1721,9 +1742,11 @@
       if (!scopeMatches(data.scope, scope)) continue;
       if (!(await optionHitAsync(data, info))) continue;
       if (!(await checkDynamicAsync(rule.dynamicData, info))) continue;
-      return rule;
+      if (!first) first = rule;
+      if (allHits) allHits.push(ruleId(rule));
+      else return first;
     }
-    return null;
+    return first;
   }
 
   async function checkDynamicAsync(dynamicData, info) {
@@ -1748,6 +1771,7 @@
   function saveRules(rules) {
     rulesCache = Array.isArray(rules) ? rules : null;
     sv(KEY.rules, rules);
+    clearNextCache();
   }
 
   /* --- 规则自动同步：从仓库 main 拉取规则 JSON，按哈希比对后替换本地规则 --- */
@@ -2042,11 +2066,11 @@
     return (rule && (rule.uuid || rule.name)) || "unknown";
   }
 
-  /** 同步过滤一个响应对象里的列表，返回 {removed,total,hits} */
+  /** 同步过滤一个响应对象里的列表，返回 {removed,total,hits,allHits}（hits=首条命中用于计数，allHits=全部命中用于复盘） */
   function processListSync(meta, data, rules) {
     var list = getListRef(meta, data);
-    if (!list) return { removed: 0, total: 0, hits: [] };
-    var total = 0, removed = 0, hits = [];
+    if (!list) return { removed: 0, total: 0, hits: [], allHits: [] };
+    var total = 0, removed = 0, hits = [], allHits = [];
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       // 搜索结果的合集项：内部 mix_items 逐个过滤，全被过滤则移除整项
@@ -2056,25 +2080,33 @@
         for (var k = 0; k < mixItems.length; k++) {
           var mi = mixItems[k];
           var infoMix = parseAwemeInfo(isObj(mi) && mi.aweme_info ? mi.aweme_info : mi);
-          var ruleMix = checkRulesSync(rules, infoMix, meta.scope);
-          if (ruleMix) { mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix)); }
+          var hitMixAll = [];
+          var ruleMix = checkRulesSync(rules, infoMix, meta.scope, hitMixAll);
+          if (ruleMix) {
+            mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix));
+            for (var mh = 0; mh < hitMixAll.length; mh++) allHits.push(hitMixAll[mh]);
+          }
         }
         if (mixItems.length === 0) list.splice(i--, 1);
         continue;
       }
       total++;
       var info = parseAwemeInfo(extractAweme(meta, item));
-      var ruleHit = checkRulesSync(rules, info, meta.scope);
-      if (ruleHit) { list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit)); }
+      var hitAll = [];
+      var ruleHit = checkRulesSync(rules, info, meta.scope, hitAll);
+      if (ruleHit) {
+        list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit));
+        for (var ah = 0; ah < hitAll.length; ah++) allHits.push(hitAll[ah]);
+      }
     }
-    return { removed: removed, total: total, hits: hits };
+    return { removed: removed, total: total, hits: hits, allHits: allHits };
   }
 
   /** 异步过滤（fetch 路径，支持 await 自定义函数） */
   async function processListAsync(meta, data, rules) {
     var list = getListRef(meta, data);
-    if (!list) return { removed: 0, total: 0, hits: [] };
-    var total = 0, removed = 0, hits = [];
+    if (!list) return { removed: 0, total: 0, hits: [], allHits: [] };
+    var total = 0, removed = 0, hits = [], allHits = [];
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       if (meta.type === 4 && isObj(item) && isObj(item.aweme_mix_info) && Array.isArray(item.aweme_mix_info.mix_items)) {
@@ -2083,18 +2115,26 @@
         for (var k = 0; k < mixItems.length; k++) {
           var mi = mixItems[k];
           var infoMix = parseAwemeInfo(isObj(mi) && mi.aweme_info ? mi.aweme_info : mi);
-          var ruleMix = await checkRulesAsync(rules, infoMix, meta.scope);
-          if (ruleMix) { mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix)); }
+          var hitMixAll = [];
+          var ruleMix = await checkRulesAsync(rules, infoMix, meta.scope, hitMixAll);
+          if (ruleMix) {
+            mixItems.splice(k--, 1); removed++; hits.push(ruleId(ruleMix));
+            for (var mh = 0; mh < hitMixAll.length; mh++) allHits.push(hitMixAll[mh]);
+          }
         }
         if (mixItems.length === 0) list.splice(i--, 1);
         continue;
       }
       total++;
       var info = parseAwemeInfo(extractAweme(meta, item));
-      var ruleHit = await checkRulesAsync(rules, info, meta.scope);
-      if (ruleHit) { list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit)); }
+      var hitAll = [];
+      var ruleHit = await checkRulesAsync(rules, info, meta.scope, hitAll);
+      if (ruleHit) {
+        list.splice(i--, 1); removed++; hits.push(ruleId(ruleHit));
+        for (var ah = 0; ah < hitAll.length; ah++) allHits.push(hitAll[ah]);
+      }
     }
-    return { removed: removed, total: total, hits: hits };
+    return { removed: removed, total: total, hits: hits, allHits: allHits };
   }
 
   /** 规则里是否含必须异步执行的自定义函数（函数体含 await / async 函数 / 同步无法编译） */
@@ -2142,9 +2182,9 @@
     if (res.removed > 0) {
       if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [] };
       if (!opts || opts.stats !== false) addStats(res.hits);
-      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, allHits: res.allHits };
     }
-    return { text: text, removed: 0, total: res.total, hits: res.hits };
+    return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits };
   }
 
   /** 异步处理（fetch 路径）；无 await 型函数规则时自动退化到同步实现 */
@@ -2159,9 +2199,9 @@
     if (res.removed > 0) {
       if (gridAllFilteredFallback(meta, res)) return { text: text, removed: 0, total: res.total, hits: [] };
       if (!opts || opts.stats !== false) addStats(res.hits);
-      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits };
+      return { text: JSON.stringify(data), removed: res.removed, total: res.total, hits: res.hits, allHits: res.allHits };
     }
-    return { text: text, removed: 0, total: res.total, hits: res.hits };
+    return { text: text, removed: 0, total: res.total, hits: res.hits, allHits: res.allHits };
   }
 
   var recentRuleHits = []; // 最近命中规则复盘（内存，最多 30 条）
@@ -2185,7 +2225,7 @@
   function report(meta, res) {
     if (res && res.removed > 0) {
       log("过滤器 " + meta.scope + "：本次 " + res.total + " 个视频，移除 " + res.removed + " 个" + (lastFilterMs > 30 ? "，过滤耗时 " + lastFilterMs + "ms" : ""));
-      noteRuleHits(meta, res.hits);
+      noteRuleHits(meta, res.allHits && res.allHits.length ? res.allHits : res.hits);
     }
   }
 
@@ -4276,6 +4316,11 @@
   var NEXT_CACHE_TTL = 30000;    // 预取缓存有效期 ms
   var nextCache = {};            // key -> { text, removed, total, hits, ts }
   var nextInflight = {};         // key -> true（防重入）
+  /** 规则变更后清空补页缓存与在途标记，避免 30 秒内命中旧规则结果串台 */
+  function clearNextCache() {
+    nextCache = {};
+    nextInflight = {};
+  }
 
   var VOLATILE_PARAMS = {
     a_bogus: 1, msToken: 1, "X-Bogus": 1, "x-bogus": 1, x_bogus: 1,

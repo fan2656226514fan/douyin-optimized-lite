@@ -807,5 +807,105 @@ async function runV2Tests() {
   })();
   ok("代码约束：showToast/showChapterSkipToast/showChapterNotice/positionChapterToast 均按 el(\"dy-rf-panel\") 切换", /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.className = "show in-panel";/.test(code) && code.includes('t.className = el("dy-rf-panel") ? "notice show in-panel" : "notice show";') && code.includes('t.className = el("dy-rf-panel") ? mode + " show in-panel" : mode + " show";') && /if \(el\("dy-rf-panel"\)\) \{\r?\n\s*t\.style\.left = "";/.test(code));
 
+  // ---- v2.12.1：P1-2 规则误杀收紧 / P1-1 大小写 / P1-3 数值归一化 / P1-5 缓存失效 / P2-1 全命中归因 ----
+  section("v2.12.1 规则收紧与判定引擎 P1/P2");
+  function ruleOf(uuid) { return rulesFile.find(function (r) { return r.uuid === uuid; }); }
+  function hit(uuid, desc, nickname) {
+    var r = ruleOf(uuid);
+    if (!r) return false;
+    return !!API.checkRulesSync([r], API.parseAwemeInfo({ aweme_id: "p", desc: desc, author: { nickname: nickname || "" } }), "xhr-tab");
+  }
+  var negativeCases = [
+    ["rule-huawei", "ultimate 音质真不错"],
+    ["rule-huawei", "我的 classmate 今天结婚"],
+    ["rule-huawei", "花粉过敏必备攻略"],
+    ["rule-huawei", "大嘴猴童装清仓"],
+    ["rule-xiaomi", "桂林米粉的做法"],
+    ["rule-xiaomi", "米粉店探店"],
+    ["rule-car", "提了个问题想请教"],
+    ["rule-car", "皮肤保养小技巧"],
+    ["rule-car", "越野跑入门训练"],
+    ["rule-car", "手机续航 12 小时实测"],
+    ["rule-car", "老司机都懂的梗"],
+    ["rule-nick-news", "突发奇想做一道甜品"],
+    ["rule-nick-news", "健身打卡日报"],
+    ["rule-nick-news", "电影里的记者太帅了"],
+    ["rule-drama-push", "这部动画第3集真好看"],
+    ["rule-drama-push", "经典小说赏析课"],
+    ["rule-drama-push", "一口气看完四本书"],
+    ["rule-region", "北京烤鸭怎么做"],
+    ["rule-region", "四川话教学"],
+    ["rule-region", "上海戏剧学院介绍"],
+    ["rule-chicken-soup", "底层逻辑分析"],
+    ["rule-chicken-soup", "情绪价值科普"],
+    ["rule-cuisine", "今日美食分享"],
+    ["rule-cuisine", "下饭菜推荐"],
+    ["rule-scam-money", "象棋棋牌教学"],
+    ["rule-scam-money", "购物返利攻略"],
+    ["rule-gender-war", "独立女性成长话题"],
+    ["rule-gender-war", "觉醒年代观后感"],
+    ["rule-gender-war", "各地彩礼习俗科普"],
+    ["rule-politics", "公司主席致辞"],
+    ["rule-politics", "校园学生会选举"],
+    ["rule-aigc-text", "数字人技术科普"],
+    ["rule-aigc-text", "虚拟主播介绍"],
+    ["rule-aigc-text", "AI教程入门"],
+    ["rule-ad-words", "同款穿搭分享"],
+    ["rule-ad-words", "点击下方看合集"]
+  ];
+  var falsePos = negativeCases.filter(function (c) { return hit(c[0], c[1]); });
+  ok("P1-2：36 条高误杀负样本全部不命中", falsePos.length === 0, falsePos);
+  var positiveCases = [
+    ["rule-huawei", "华为 Mate 60 发布"],
+    ["rule-huawei", "mate60 真香"],
+    ["rule-huawei", "Pura 80 影像升级"],
+    ["rule-huawei", "华为花粉俱乐部"],
+    ["rule-xiaomi", "redmi 新机发布"],
+    ["rule-xiaomi", "小米米粉节来了"],
+    ["rule-car", "提车了！第一辆车"],
+    ["rule-car", "suv 怎么选"],
+    ["rule-car", "汽车保养避坑"],
+    ["rule-drama-push", "小说推文看全文"],
+    ["rule-drama-push", "更新到第3集抢先看"],
+    ["rule-region", "地域黑真的没必要"],
+    ["rule-region", "省份排名引战"],
+    ["rule-aigc-text", "ai生成视频声明"],
+    ["rule-aigc-text", "AIGC 作品展"],
+    ["rule-aigc-text", "作者提示：内容为AI技术制作"],
+    ["rule-nick-news", "央视新闻直播间"],
+    ["rule-nick-news", "突发新闻现场"],
+    ["rule-gender-war", "田园女权又来了"],
+    ["rule-chicken-soup", "富人思维与吸引力法则"]
+  ];
+  var falseNeg = positiveCases.filter(function (c) { return !hit(c[0], c[1]); });
+  ok("P1-2/P1-1：20 条正样本全部命中（含大小写不敏感）", falseNeg.length === 0, falseNeg);
+  ok("P1-1：testMatch ignoreCase 开启/关闭与缓存隔离", API.testMatch("mate 60", "\\bmate\\s?[0-9x]{1,3}\\b", true) === true && API.testMatch("ultimate", "\\bmate\\s?[0-9x]{1,3}\\b", true) === false && API.testMatch("MATE 60", "\\bmate\\s?[0-9x]{1,3}\\b", false) === false);
+  ok("P1-3：duration 字符串与顶层兜底归一化", API.parseAwemeInfo({ video: { duration: "2500" } }).duration === 2500 && API.parseAwemeInfo({ duration: 2000 }).duration === 2000 && API.parseAwemeInfo({ video: { duration: "abc" } }).duration === undefined);
+  ok("P1-3：matchOne 数值字符串走比较分支", API.matchOne("2500", { ruleName: "duration", ruleValue: "<3000" }, {}) === true && API.matchOne("2500", { ruleName: "duration", ruleValue: ">3000" }, {}) === false);
+  ok("P2：diggCount 缺统计不归零，避免 rule-zero-digg 误杀", API.parseAwemeInfo({ statistics: {} }).diggCount === undefined && API.checkRulesSync([{ enable: true, uuid: "rule-zero-digg", data: { scope: ["all"], ruleName: "diggCount", ruleValue: "=0" } }], API.parseAwemeInfo({ statistics: {} }), "xhr-tab") === null);
+  (function () {
+    var k = "cache-test|s|u";
+    API.cachePut(k, { text: "旧结果", removed: 1, total: 1, hits: ["old"], ts: Date.now() });
+    var before = !!API.cacheTake(k);
+    API.cachePut(k, { text: "旧结果2", removed: 1, total: 1, hits: ["old"], ts: Date.now() });
+    API.saveRules([{ enable: true, uuid: "new", data: { scope: ["all"], ruleName: "desc", ruleValue: "新规则" } }]);
+    ok("P1-5：saveRules 清空补页缓存", before && API.cacheTake(k) === null);
+    API.cachePut(k, { text: "旧结果3", removed: 1, total: 1, hits: ["old"], ts: Date.now() });
+    store[API.KEY.pendingRules] = [{ enable: true, uuid: "remote", data: { scope: ["all"], ruleName: "desc", ruleValue: "远程" } }];
+    var applied = API.applyPendingRules();
+    ok("P1-5：applyPendingRules 清空补页缓存", applied && API.cacheTake(k) === null);
+  })();
+  (function () {
+    var rA = { enable: true, uuid: "rule-A", data: { scope: ["all"], ruleName: "desc", ruleValue: "广告" } };
+    var rB = { enable: true, uuid: "rule-B", data: { scope: ["all"], ruleName: "desc", ruleValue: "推广" } };
+    var allHits = [];
+    var first = API.checkRulesSync([rA, rB], API.parseAwemeInfo({ desc: "广告推广" }), "xhr-tab", allHits);
+    var raw = JSON.stringify({ aweme_list: [{ aweme_id: "h1", desc: "广告推广" }] });
+    var res = API.processResponseSync({ scope: "xhr-tab", type: 1 }, raw, [rA, rB]);
+    API.report({ scope: "xhr-tab" }, res);
+    var recent = API.getRecentRuleHits();
+    ok("P2-1：checkRulesSync 收集全部命中但返回首条", first.uuid === "rule-A" && allHits.join(",") === "rule-A,rule-B");
+    ok("P2-1：processResponseSync/report 保留全部命中归因", res.allHits && res.allHits.join(",") === "rule-A,rule-B" && recent[0].rule === "rule-B" && recent[1].rule === "rule-A");
+  })();
 
 }
